@@ -72,7 +72,7 @@ return {
         { 'Spirit Link', 'SpiritLink' },
         { 'Dragon Breaker', 'DragonBreaker' },
         -- BST
-        'Charm', 'Reward', { 'Call Beast', 'CallBeast' }, { 'Bestial Loyalty', 'CallBeast' },
+        'Charm', 'Reward', { 'Call Beast', 'CallBeast' }, { 'Bestial Loyalty', 'BestialLoyalty' }, { 'Chi Blast', 'ChiBlast' },
         'Tame', { 'Sic', 'SicReady' }, { 'Ready', 'SicReady' },
         -- DNC
         { 'Quickstep', 'Steps' }, { 'Box Step', 'Steps' }, { 'Stutter Step', 'Steps' }, { 'Feather Step', 'Steps' },
@@ -1223,6 +1223,7 @@ return {
         Berserk     = { label = 'Berserk', weights = { berserk = 10 } },
         Warcry      = { label = 'Warcry', weights = { warcry = 10 } },
         Aggressor   = { label = 'Aggressor', weights = { aggressor = 10 } },
+        ChiBlast    = { label = 'Chi Blast (MND)', weights = { mnd = 10 } },          -- MNK: Chi Blast damage comes from MND
         Sublimation = { label = 'Sublimation', weights = { sublimation = 10 } },
         -- COR Random Deal: Commodore Frac +1 enhances it (short or long in-game name)
         RandomDeal  = { label = 'Random Deal', weights = {}, fixed = { body = { 'Comm. Frac +1', 'Commodore Frac +1' } } },
@@ -1276,7 +1277,12 @@ return {
                                     feet = { 'Mst. Gaiters +1', 'Bst. Gaiters +1' }, neck = "Aife's Medal", waist = 'Salire Belt',
                                     ring1 = 'Levia. Ring', ring2 = 'Tamas Ring', ear1 = 'Aqua Earring', ear2 = 'Aqua Earring',
                                     back = 'Ryl. Army Mantle' } },
-        CallBeast     = { label = 'Call Beast / Bestial Loyalty', weights = { jugrange = 10, chr = 3 },
+        CallBeast     = { label = 'Call Beast', weights = { jugrange = 10, chr = 3 },
+                          fixed = { head = { "Maat's Cap", 'Monster Helm', 'Bst. Helm +1' }, body = 'Reiki Osode', hands = 'Mst. Gloves +1',
+                                          legs = 'Bst. Trousers +1', feet = 'Mst. Gaiters +1', neck = "Combatant's Torque",
+                                          waist = 'Monster Belt', ring1 = 'Veela Ring', ring2 = 'Light Ring',
+                                          ear1 = 'Delta Earring', ear2 = 'Beastly Earring', back = "Lyricist's Gonnelle" } },
+        BestialLoyalty = { label = 'Bestial Loyalty', weights = { jugrange = 10, chr = 3 },
                           fixed = { head = { "Maat's Cap", 'Monster Helm', 'Bst. Helm +1' }, body = 'Reiki Osode', hands = 'Mst. Gloves +1',
                                           legs = 'Bst. Trousers +1', feet = 'Mst. Gaiters +1', neck = "Combatant's Torque",
                                           waist = 'Monster Belt', ring1 = 'Veela Ring', ring2 = 'Light Ring',
@@ -1345,7 +1351,7 @@ return {
 
     jobs = {
         WAR = { 'TP', 'TP_Hybrid', 'WS', 'Idle', 'PDT', 'MDT', 'Enmity', 'Movement', 'DW', 'Tomahawk', 'Berserk', 'Warcry', 'Aggressor', 'Meditate', 'MightyStrikes', 'SP' },
-        MNK = { 'TP_MNK', 'TP_Hybrid', 'WS', 'Idle', 'Regain', 'PDT', 'MDT', 'Waltz', 'Movement', 'Berserk', 'Warcry', 'SP', 'Counterstance', 'Chakra', 'Boost', 'Focus', 'Meditate' },
+        MNK = { 'TP_MNK', 'TP_Hybrid', 'WS', 'Idle', 'Regain', 'PDT', 'MDT', 'Waltz', 'Movement', 'Berserk', 'Warcry', 'SP', 'Counterstance', 'Chakra', 'ChiBlast', 'Boost', 'Focus', 'Meditate' },
         WHM = { 'Idle', 'Resting', 'Precast', 'Precast_Cure', 'Cure', 'Healing', 'NaSpells', 'Enhancing', 'Stoneskin', 'Enfeebling_MND', 'Divine', 'PDT', 'MDT', 'TP', 'WS', 'Sublimation', 'HPMax', 'SP', 'Movement', 'Berserk', 'Warcry', 'Meditate' },
         BLM = { 'Idle', 'Resting', 'Precast', 'Nuke', 'Nuke_MB', 'MagicAcc', 'Dark', 'DrainAspir', 'Enfeebling_INT', 'Enhancing', 'Stoneskin', 'PDT', 'MDT', 'SP', 'Movement', 'Berserk', 'Warcry', 'Meditate' },
         RDM = { 'Idle', 'Resting', 'Precast', 'Precast_Cure', 'Cure', 'Enhancing', 'RefreshSpell', 'Phalanx', 'Stoneskin', 'Enfeebling_MND', 'Enfeebling_INT', 'Nuke', 'Nuke_MB', 'Dark', 'DrainAspir', 'TP', 'TP_Hybrid', 'WS', 'PDT', 'MDT', 'SP', 'Movement', 'Berserk', 'Warcry', 'Meditate' },
@@ -1355,7 +1361,7 @@ return {
                 'Berserk', 'Warcry', 'Meditate', 'SP', 'Movement' },
         DRK = { 'TP', 'TP_Hybrid', 'WS', 'Idle', 'PDT', 'MDT', 'Precast', 'Dark', 'DrainAspir', 'Enfeebling_INT', 'WeaponBash', 'Souleater', 'Berserk', 'Warcry', 'Meditate', 'SP', 'Movement' },
         BST = { 'TP', 'TP_Acc', 'TP_Hybrid', 'TP_Pet', 'WS', 'Idle', 'Idle_Pet', 'PDT', 'MDT', 'Precast', 'SIR', 'Charm', 'Tame', 'Reward',
-                'CallBeast', 'SicReady', 'Ready', 'Ready_Magic', 'Berserk', 'Warcry', 'SP', 'Movement' },
+                'CallBeast', 'BestialLoyalty', 'SicReady', 'Ready', 'Ready_Magic', 'Berserk', 'Warcry', 'SP', 'Movement' },
         BRD = { 'Idle', 'Resting', 'Precast', 'Precast_Song', 'Precast_Cure', 'Songs_Buff', 'Songs_Debuff', 'Ballad', 'LullabyFinale', 'Cure', 'PDT', 'MDT', 'TP', 'WS', 'SP', 'Movement', 'Berserk', 'Warcry', 'Meditate' },
         RNG = { 'Preshot', 'Preshot_Gun', 'Midshot', 'Midshot_Gun', 'WS', 'Idle', 'PDT', 'MDT', 'TP', 'Scavenge', 'Sharpshot', 'Shadowbind', 'Barrage', 'UnlimitedShot',
                 'Berserk', 'Warcry', 'SP', 'Movement', 'Meditate' },

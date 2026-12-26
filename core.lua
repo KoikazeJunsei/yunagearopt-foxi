@@ -779,6 +779,13 @@ function actions.best_pet_food(job_id)
     return nil;
 end
 
+-- BST: the jug Call Beast ('cb') / Bestial Loyalty ('bl') puts on: the one you picked (s.jug_cb / s.jug_bl), else your best
+function actions.jug_idx(which, jugs)
+    local want = s['jug_' .. which];
+    for i, n in ipairs(jugs) do if n == want then return i; end end
+    return 1;
+end
+
 -- The jug list as a Lua table literal for the exports
 function actions.jug_literal(jugs)
     local parts = {};
@@ -887,7 +894,7 @@ function actions.slash_cmds(have)
     if have.DW then table.insert(c, have.__lockcmd or 'dw'); end
     if have.Leveling then table.insert(c, 'leveling'); end
     if have.PetRanged and have.PetTank then table.insert(c, 'petranged'); end
-    if have.__jugs then table.insert(c, 'jug'); end
+    if have.__jugs then table.insert(c, 'jug'); table.insert(c, 'loyaljug'); end
     for _, x in ipairs({ 'echad', 'empress', 'emperor', 'anniversary', 'decennial', 'sprout' }) do table.insert(c, x); end
     local parts = {};
     for _, x in ipairs(c) do table.insert(parts, x .. ' = true'); end
@@ -1391,7 +1398,7 @@ function actions.opt0(job_id, desc, pins, pool)
         p2.ammo = false;                                 -- "Swap ammo" off: this job's sets leave the ammo slot alone
         pins = p2;
     end
-    if not pure and desc.id == 'CallBeast' and s.jug_pick == false then
+    if not pure and (desc.id == 'CallBeast' or desc.id == 'BestialLoyalty') and s.jug_pick == false then
         local p2 = {};                                   -- ("Pick my jug" off: Call Beast leaves the jug your macro put on)
         for k, v in pairs(pins) do p2[k] = v; end
         p2.ammo = false;
@@ -2463,7 +2470,10 @@ local function build_full_xml(job_id)
     if have.DW then add('        <var name="DW">off</var>'); end
     if have.Leveling then add('        <var name="Leveling">on</var>'); end
     add('        <var name="Sprout">off</var>');
-    if #jugs > 0 then add('        <var name="Jug">1</var>'); end
+    if #jugs > 0 then
+        add('        <var name="Jug">' .. actions.jug_idx('cb', jugs) .. '</var>');
+        add('        <var name="Loyal">' .. actions.jug_idx('bl', jugs) .. '</var>');
+    end
     add('    </variables>');
     add('');
     add('    <inputcommands>');
@@ -2494,19 +2504,21 @@ local function build_full_xml(job_id)
     if have.DW then toggle('/' .. (have.__lockcmd or 'dw'), 'DW', 'on', 'Locked weapons'); end
     if have.Leveling then toggle('/leveling', 'Leveling', 'on', 'Leveling gear (level 30 and below)'); end
     if have.PetRanged and have.PetTank then toggle('/petranged', 'PetRanged', 'on', 'Automaton ranged gear (off = tank gear)'); end
-    -- BST /jug: the next jug pet you own (used by Call Beast / Bestial Loyalty)
+    -- BST /jug: the next jug pet you own for Call Beast; /loyaljug the same for Bestial Loyalty
     if #jugs > 0 then
-        add('        <cmd input="/jug">');
-        local chain = {};
-        for i, n in ipairs(jugs) do
-            local nxt = (i % #jugs) + 1;
-            table.insert(chain, { cond = attr('advanced', '$Jug=' .. i), body = function(o, ind)
-                table.insert(o, string.format('%s<setvar name="Jug" value="%d" />', ind, nxt));
-                table.insert(o, string.format('%s<addtochat color="158">Jug: %s</addtochat>', ind, xml_escape(jugs[nxt])));
-            end });
+        for _, jv in ipairs({ { '/jug', 'Jug', 'Call Beast jug: ' }, { '/loyaljug', 'Loyal', 'Bestial Loyalty jug: ' } }) do
+            add('        <cmd input="' .. jv[1] .. '">');
+            local chain = {};
+            for i, n in ipairs(jugs) do
+                local nxt = (i % #jugs) + 1;
+                table.insert(chain, { cond = attr('advanced', '$' .. jv[2] .. '=' .. i), body = function(o, ind)
+                    table.insert(o, string.format('%s<setvar name="%s" value="%d" />', ind, jv[2], nxt));
+                    table.insert(o, string.format('%s<addtochat color="158">%s%s</addtochat>', ind, jv[3], xml_escape(jugs[nxt])));
+                end });
+            end
+            emit_chain(out, '            ', chain, nil);
+            add('        </cmd>');
         end
-        emit_chain(out, '            ', chain, nil);
-        add('        </cmd>');
     end
     -- /idle: every mode back to normal (no PDT / MDT / Hybrid / Refresh)
     add('        <cmd input="/idle">');
@@ -2834,13 +2846,15 @@ local function build_full_xml(job_id)
             add(string.format('        <equip set="%s" />', base_ja));
         end
         emit_chain(out, '        ', ja, nil);
-        -- BST: the jug you chose with /jug goes in the ammo slot for Call Beast / Bestial Loyalty
+        -- BST: the jug you chose (/jug for Call Beast, /loyaljug for Bestial Loyalty) goes in the ammo slot
         if #jugs > 0 then
-            add(string.format('        <if %s>', attr('ad_name', 'Call Beast|Bestial Loyalty')));
-            for i, n in ipairs(jugs) do
-                add(string.format('            <if %s><equip><ammo>%s</ammo></equip></if>', attr('advanced', '$Jug=' .. i), xml_escape(n)));
+            for _, jv in ipairs({ { 'Call Beast', 'Jug' }, { 'Bestial Loyalty', 'Loyal' } }) do
+                add(string.format('        <if %s>', attr('ad_name', jv[1])));
+                for i, n in ipairs(jugs) do
+                    add(string.format('            <if %s><equip><ammo>%s</ammo></equip></if>', attr('advanced', '$' .. jv[2] .. '=' .. i), xml_escape(n)));
+                end
+                add('        </if>');
             end
-            add('        </if>');
         end
         add('    </jobability>');
         add('');
@@ -3205,8 +3219,8 @@ local function build_gearswap(job_id)
     add("    LearnOn = false       -- BLU: //gs c learn wears your AF hands on top, to learn blue magic");
     add("    PetRangedOn = false   -- PUP: //gs c petranged switches the automaton gear between tank and ranged");
     add("    LevelingOn = true     -- //gs c leveling: your Leveling set while you are level 30 or below");
-    add('    -- BST: your jug pets; /jug picks the one Call Beast / Bestial Loyalty puts in the ammo slot');
-    add('    jugs, JugIdx = ' .. actions.jug_literal(jugs) .. ', 1');
+    add('    -- BST: your jug pets; //gs c jug picks the one Call Beast puts on, //gs c loyaljug the one for Bestial Loyalty');
+    add('    jugs, JugIdx, LoyalIdx = ' .. actions.jug_literal(jugs) .. ', ' .. actions.jug_idx('cb', jugs) .. ', ' .. actions.jug_idx('bl', jugs));
     for _, b in ipairs(built) do
         if b.desc.lockstyle then
             add('');
@@ -3457,9 +3471,8 @@ function precast(spell)
     elseif ja_map[spell.english] then
         eq(ja_map[spell.english])
     end
-    if (spell.english == 'Call Beast' or spell.english == 'Bestial Loyalty') and jugs and jugs[JugIdx] then
-        equip({ ammo = jugs[JugIdx] })
-    end
+    if spell.english == 'Call Beast' and jugs and jugs[JugIdx] then equip({ ammo = jugs[JugIdx] }) end
+    if spell.english == 'Bestial Loyalty' and jugs and jugs[LoyalIdx] then equip({ ammo = jugs[LoyalIdx] }) end
 end
 
 function midcast(spell)
@@ -3630,7 +3643,12 @@ function self_command(command)
     elseif c == 'jug' then
         if jugs == nil or #jugs == 0 then add_to_chat(167, 'No jug pets in your bags.') return end
         JugIdx = JugIdx % #jugs + 1
-        add_to_chat(158, 'Jug: ' .. jugs[JugIdx])
+        add_to_chat(158, 'Call Beast jug: ' .. jugs[JugIdx])
+        return
+    elseif c == 'loyaljug' then
+        if jugs == nil or #jugs == 0 then add_to_chat(167, 'No jug pets in your bags.') return end
+        LoyalIdx = LoyalIdx % #jugs + 1
+        add_to_chat(158, 'Bestial Loyalty jug: ' .. jugs[LoyalIdx])
         return
     elseif c == 'dw' or c == 'tp' then
         DWOn = not DWOn
@@ -3860,8 +3878,8 @@ local function build_lac(job_id)
     add('');
     add('-- Toggles you can type as /pdt, /mdt, /hybrid, /idle... (they run /lac fwd <name>)');
     add('local slash_cmds = ' .. actions.slash_cmds(have) .. ';');
-    add('-- BST: your jug pets; /jug picks the one Call Beast / Bestial Loyalty puts in the ammo slot');
-    add('local jugs, JugIdx = ' .. actions.jug_literal(jugs) .. ', 1;');
+    add('-- BST: your jug pets; /jug picks the one Call Beast puts on, /loyaljug the one for Bestial Loyalty');
+    add('local jugs, JugIdx, LoyalIdx = ' .. actions.jug_literal(jugs) .. ', ' .. actions.jug_idx('cb', jugs) .. ', ' .. actions.jug_idx('bl', jugs) .. ';');
     add([[
 local Mode, MB, TH, RefreshOn, DWOn = 'normal', false, false, false, false;
 local RegainOn = false;
@@ -4113,7 +4131,11 @@ profile.HandleCommand = function(args)
     elseif c == 'jug' then
         if #jugs == 0 then gFunc.Message('No jug pets in your bags.'); return; end
         JugIdx = JugIdx % #jugs + 1;
-        gFunc.Message('Jug: ' .. jugs[JugIdx]);
+        gFunc.Message('Call Beast jug: ' .. jugs[JugIdx]);
+    elseif c == 'loyaljug' then
+        if #jugs == 0 then gFunc.Message('No jug pets in your bags.'); return; end
+        LoyalIdx = LoyalIdx % #jugs + 1;
+        gFunc.Message('Bestial Loyalty jug: ' .. jugs[LoyalIdx]);
     elseif c == 'dw' or c == 'tp' then
         DWOn = not DWOn;
         gFunc.Message('Locked weapons: ' .. (DWOn and 'ON' or 'OFF'));
@@ -4213,7 +4235,8 @@ profile.HandleAbility = function()
     elseif sp_map[name] then eq(sp_map[name]);
     elseif ja_map[name] then eq(ja_map[name]);
     end
-    if (name == 'Call Beast' or name == 'Bestial Loyalty') and jugs[JugIdx] then gFunc.Equip('Ammo', jugs[JugIdx]); end
+    if name == 'Call Beast' and jugs[JugIdx] then gFunc.Equip('Ammo', jugs[JugIdx]); end
+    if name == 'Bestial Loyalty' and jugs[LoyalIdx] then gFunc.Equip('Ammo', jugs[LoyalIdx]); end
 end
 
 profile.HandleItem = function()
@@ -4866,7 +4889,7 @@ local CATEGORY_OF = {
     Meditate = 'Abilities', Berserk = 'Abilities', Warcry = 'Abilities', Aggressor = 'Abilities', Sublimation = 'Abilities', SP = 'Abilities',
     Counterstance = 'Abilities', Chakra = 'Abilities', Boost = 'Abilities', Focus = 'Abilities',
     PetTank = 'Abilities', PetRanged = 'Abilities', Attachments = 'Abilities',
-    DWPAIR = 'Melee', Charm = 'Abilities', Reward = 'Abilities', CallBeast = 'Abilities', Ready = 'Abilities',
+    DWPAIR = 'Melee', Charm = 'Abilities', Reward = 'Abilities', CallBeast = 'Abilities', BestialLoyalty = 'Abilities', ChiBlast = 'Abilities', Ready = 'Abilities',
     Ready_Magic = 'Abilities', SicReady = 'Abilities', Tame = 'Abilities', Idle_Pet = 'Defense & Idle', SIR = 'Precast',
     Evasion = 'Defense & Idle', HPMax = 'Abilities', Maneuver = 'Abilities', Repair = 'Abilities', Maintenance = 'Abilities',
     Preshot_Gun = 'Abilities', Midshot_Gun = 'Abilities', Refresh = 'Defense & Idle', Idle_Luopan = 'Defense & Idle',
@@ -5982,14 +6005,36 @@ local function draw_picker(def)
         end
         list = shown;
     end
+    local heads = {};
+    if def.key == 'main' or def.key == 'sub' or def.key == 'range' then   -- weapons: grouped by type, best group first
+        local order, groups = {}, {};
+        for _, c in ipairs(list) do
+            local it = c.item;
+            local g = SKILL_NAMES[it.skill or 0] or ((it.skill == 48) and 'Fishing' or nil)
+                or (((it.shield or 0) > 0) and 'Shield') or ((def.key == 'sub') and 'Grip / other') or 'Other';
+            if not groups[g] then groups[g] = {}; table.insert(order, g); end
+            table.insert(groups[g], c);
+        end
+        if #order > 1 then
+            local out = {};
+            for _, g in ipairs(order) do
+                heads[#out + 1] = g .. '  (' .. #groups[g] .. ')';
+                for _, c in ipairs(groups[g]) do out[#out + 1] = c; end
+            end
+            list = out;
+        end
+    end
     if #list == 0 then
         imgui.TextColored(C.muted, filter ~= '' and 'No piece matches your search.' or 'No wearable piece for this slot.');
     else
-        local h = math.min(#list * actions.sc(26) + 8, actions.sc(340));
+        local nh = 0;
+        for _ in pairs(heads) do nh = nh + 1; end
+        local h = math.min((#list + nh) * actions.sc(26) + 8, actions.sc(340));
         if imgui.BeginChild('pick_list_' .. def.key, { actions.sc(470), h }, false) then
             imgui.SetWindowFontScale(1.05);
             local current = ui.result and ui.result[def.key];
             for i, c in ipairs(list) do
+                if heads[i] then imgui.TextColored(C.gold_dim, heads[i]); end
                 local bis_piece = ui.bis and ui.bis.assign and ui.bis.assign[def.key];
                 local is_bis = bis_piece ~= nil and c.score > 0 and name_key(bis_piece.item.name) == name_key(c.item.name);
                 local label = string.format('%-26s   %s%s##p%d', c.item.name, c.item.where,
@@ -6628,6 +6673,26 @@ function actions.craft_opts()                                       -- Crafting 
     end
     imgui.TextColored(C.muted, 'Click a slot to change a piece. /crafter <craft> <1-5> puts a set on (swaps pause) until /crafter again.');
 end
+function actions.jug_choice(which)                                    -- BST: which jug this set's ability calls
+    local jugs = actions.owned_jugs(ui.job);
+    imgui.SetCursorPosX(imgui.GetCursorPosX() + actions.sc(8));
+    imgui.AlignTextToFramePadding();
+    local what = (which == 'cb') and 'Call Beast' or 'Bestial Loyalty';
+    imgui.TextColored(C.muted, 'Jug for ' .. what .. ':');
+    imgui.SameLine(0, 8);
+    if #jugs == 0 then imgui.TextColored(C.muted, 'no jug pets in your bags'); return; end
+    local cur = jugs[actions.jug_idx(which, jugs)];
+    imgui.PushItemWidth(actions.sc(240));
+    if imgui.BeginCombo('##jug_' .. which, cur) then
+        for _, n in ipairs(jugs) do
+            if imgui.Selectable(n, n == cur) then s['jug_' .. which] = n; pcall(settings.save); ui.dirty = true; end
+        end
+        imgui.EndCombo();
+    end
+    imgui.PopItemWidth();
+    imgui.SameLine(0, 10);
+    imgui.TextColored(C.muted, 'In game: ' .. ((which == 'cb') and '/jug' or '/loyaljug') .. ' changes it. Re-export after picking.');
+end
 function actions.calm_opts()
     if ui.desc and ui.desc.craft == 'fishing' then
         imgui.SetCursorPosX(imgui.GetCursorPosX() + actions.sc(8));
@@ -6636,6 +6701,9 @@ function actions.calm_opts()
     end
     if ui.desc and ui.desc.crafting then return actions.craft_opts(); end
     local abbr = JOBS[ui.job];
+    if abbr == 'BST' and ui.desc and (ui.desc.id == 'CallBeast' or ui.desc.id == 'BestialLoyalty') and s.jug_pick ~= false then
+        actions.jug_choice(ui.desc.id == 'CallBeast' and 'cb' or 'bl');
+    end
     local x0, y0 = imgui.GetCursorScreenPos();
     local W = actions.avail_w();
     local sw, shh, rowh = math.floor(actions.sc(30)), math.floor(actions.sc(16)), actions.sc(30);

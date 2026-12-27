@@ -2078,6 +2078,9 @@ local function equip_set(name)
             local i2 = ind;
             if actions.wdw then
                 table.insert(out, string.format('%s<if advanced="$DW=on"><equip set="DW" /></if>', ind));
+                if actions.wdw_auto then
+                    table.insert(out, string.format('%s<elseif advanced="$DW=auto" p_subjob="NIN|DNC"><equip set="DW" /></elseif>', ind));
+                end
                 table.insert(out, ind .. '<else>');
                 i2 = ind .. '    ';
             end
@@ -2422,6 +2425,7 @@ local function build_full_xml(job_id)
     actions.wlv = {};                                     -- level sync sets: set name -> { need, list }
     actions.wpair = nil;
     actions.wdw = have.DW and true or nil;                -- /dw locks the weapons: set weapons only while it's off
+    actions.wdw_auto = (have.DW and have.__lockcmd == 'dw') and true or nil;   -- (DW var 'auto': on with /NIN or /DNC)
     actions.wlevel = have.Leveling and true or nil;       -- level 30 and below: the Leveling set on top of every set
     local mage = in_list(data.weapon_jobs, abbr);
     local pair = (s.weapon_mode == 1) and actions.dw_pair(abbr) or nil;
@@ -2432,8 +2436,6 @@ local function build_full_xml(job_id)
         set_xml_lines(out, '        ', 'DualWieldWeapons', a);
         actions.wpair = true;
     end
-    add('        <!-- /sprout: Sprout Beret (EXP) -->');
-    set_xml_lines(out, '        ', 'Sprout', { head = { item = { name = 'Sprout Beret' } } });
     for _, b in ipairs(built) do
         add(string.format('        <!-- %s -->', xml_escape(b.desc.label)));
         local a = b.assign;
@@ -2467,9 +2469,8 @@ local function build_full_xml(job_id)
     add('        <var name="TH">off</var>');
     if have.Refresh then add('        <var name="Refresh">off</var>'); end
     if have.Learn then add('        <var name="Learn">off</var>'); end
-    if have.DW then add('        <var name="DW">off</var>'); end
+    if have.DW then add('        <var name="DW">' .. ((have.__lockcmd == 'dw') and 'auto' or 'off') .. '</var>'); end   -- (auto: on with /NIN or /DNC)
     if have.Leveling then add('        <var name="Leveling">on</var>'); end
-    add('        <var name="Sprout">off</var>');
     if #jugs > 0 then
         add('        <var name="Jug">' .. actions.jug_idx('cb', jugs) .. '</var>');
         add('        <var name="Loyal">' .. actions.jug_idx('bl', jugs) .. '</var>');
@@ -2501,7 +2502,14 @@ local function build_full_xml(job_id)
     if have.Refresh then toggle('/refresh', 'Refresh', 'on', 'Refresh idle'); end
     if have.Regain then toggle('/regain', 'Regain', 'on', 'Regain set'); toggle('/reg', 'Regain', 'on', 'Regain set'); end
     if have.Learn then toggle('/learn', 'Learn', 'on', 'Blue magic learning (AF hands)'); end
-    if have.DW then toggle('/' .. (have.__lockcmd or 'dw'), 'DW', 'on', 'Locked weapons'); end
+    if have.DW and have.__lockcmd == 'dw' then                       -- /dw: on by itself with /NIN or /DNC until you switch it
+        add('        <cmd input="/dw">');
+        add('            <if advanced="$DW=on"><setvar name="DW" value="off" /><addtochat color="167">Locked weapons: OFF</addtochat></if>');
+        add('            <elseif advanced="$DW=auto" p_subjob="NIN|DNC"><setvar name="DW" value="off" /><addtochat color="167">Locked weapons: OFF</addtochat></elseif>');
+        add('            <else><setvar name="DW" value="on" /><addtochat color="158">Locked weapons: ON</addtochat></else>');
+        add('            <doidlegear />');
+        add('        </cmd>');
+    elseif have.DW then toggle('/' .. (have.__lockcmd or 'dw'), 'DW', 'on', 'Locked weapons'); end
     if have.Leveling then toggle('/leveling', 'Leveling', 'on', 'Leveling gear (level 30 and below)'); end
     if have.PetRanged and have.PetTank then toggle('/petranged', 'PetRanged', 'on', 'Automaton ranged gear (off = tank gear)'); end
     -- BST /jug: the next jug pet you own for Call Beast; /loyaljug the same for Bestial Loyalty
@@ -2527,14 +2535,13 @@ local function build_full_xml(job_id)
     add('            <addtochat color="158">Mode: normal</addtochat>');
     add('            <doidlegear />');
     add('        </cmd>');
-    -- EXP rings: equip, wait, use (YunaGearOpt does it; the gear stays put meanwhile). /sprout: Sprout Beret on / off
-    for _, k in ipairs({ 'echad', 'empress', 'emperor', 'anniversary', 'decennial' }) do
+    -- EXP rings and the Sprout Beret: equip, wait, use (YunaGearOpt does it; the gear stays put meanwhile)
+    for _, k in ipairs({ 'echad', 'empress', 'emperor', 'anniversary', 'decennial', 'sprout' }) do
         add(string.format('        <cmd input="/%s">', k));
         add('            <gearlock length="14" />');
         add(string.format('            <command>/ygo exp %s</command>', k));
         add('        </cmd>');
     end
-    toggle('/sprout', 'Sprout', 'on', 'Sprout Beret (head)');
     -- /warp: Instant Warp scroll if you have one, otherwise Warp Ring (needs the YunaGearOpt addon loaded)
     add('        <cmd input="/warp">');
     add('            <gearlock length="25" />');
@@ -2655,14 +2662,14 @@ local function build_full_xml(job_id)
     end
     if have.DW then
         add('        <!-- /dw ON: your dual-wield weapons on top of whatever set is active -->');
-        emit_chain(out, '        ', { { cond = 'advanced="$DW=on"', body = equip_set('DW') } }, nil);
+        local dwb = { { cond = 'advanced="$DW=on"', body = equip_set('DW') } };
+        if have.__lockcmd == 'dw' then table.insert(dwb, { cond = 'advanced="$DW=auto" p_subjob="NIN|DNC"', body = equip_set('DW') }); end
+        emit_chain(out, '        ', dwb, nil);
     end
     if have.Leveling then
         add('        <!-- Level 30 and below (natural or level sync): your leveling gear on top (/leveling turns it off) -->');
         emit_chain(out, '        ', { { cond = 'p_joblevel="<31" advanced="$Leveling=on"', body = equip_set('Leveling') } }, nil);
     end
-    add('        <!-- /sprout ON: Sprout Beret on your head -->');
-    emit_chain(out, '        ', { { cond = 'advanced="$Sprout=on"', body = equip_set('Sprout') } }, nil);
     if actions.wpair then
         add('        <!-- /NIN or /DNC: your weapon pair stays on (no TP lost to weapon swaps) -->');
         emit_chain(out, '        ', { { cond = attr('p_subjob', 'NIN|DNC'), body = equip_set('DualWieldWeapons') } }, nil);
@@ -2882,7 +2889,7 @@ local function build_full_xml(job_id)
     end
     for _, o in pairs(obis) do if not EQUIP_BAGS[o.where] then stored[o.name .. ' (' .. o.where .. ')'] = true; end end
 
-    actions.wsplit, actions.wpair, actions.wdw = nil, nil, nil;
+    actions.wsplit, actions.wpair, actions.wdw, actions.wdw_auto = nil, nil, nil, nil;
     return table.concat(out, '\n') .. '\n', #built, stored;
 end
 
@@ -3215,6 +3222,7 @@ local function build_gearswap(job_id)
     add('    -- Toggles you can type as /pdt, /mdt, /hybrid, /idle... (they run //gs c <name>)');
     add('    slash_cmds = ' .. actions.slash_cmds(have));
     add("    Mode, MB, TH, Moving, RefreshOn, DWOn = 'normal', false, false, false, false, false");
+    if have.DW and have.__lockcmd == 'dw' then add("    DWOn = (player.sub_job == 'NIN' or player.sub_job == 'DNC')   -- /NIN or /DNC: /dw on by itself"); end
     add("    RegainOn = false");
     add("    LearnOn = false       -- BLU: //gs c learn wears your AF hands on top, to learn blue magic");
     add("    PetRangedOn = false   -- PUP: //gs c petranged switches the automaton gear between tank and ranged");
@@ -3582,26 +3590,20 @@ function self_command(command)
         return
     end
     local exp_rings = { echad = 'Echad Ring', empress = 'Empress Band', emperor = 'Emperor Band',
-                        anniversary = 'Anniversary Ring', decennial = 'Decennial Ring' }
-    if exp_rings[c] then                                  -- EXP ring: equip, wait for it to settle, use it
+                        anniversary = 'Anniversary Ring', decennial = 'Decennial Ring', sprout = 'Sprout Beret' }
+    if exp_rings[c] then                                  -- EXP ring / Sprout Beret: equip, wait for it to settle, use it
         local r = exp_rings[c]
+        local slot = (c == 'sprout') and 'head' or 'left_ring'
         for _, bag in ipairs({ 'inventory', 'wardrobe', 'wardrobe2', 'wardrobe3', 'wardrobe4', 'wardrobe5', 'wardrobe6', 'wardrobe7', 'wardrobe8' }) do
             if player[bag] and player[bag][r] then
-                equip({ left_ring = r })
-                disable('left_ring')
+                equip({ [slot] = r })
+                disable(slot)
                 add_to_chat(158, r .. ' equipped - using it in 8 seconds.')
-                send_command('wait 8; input /item "' .. r .. '" <me>; wait 6; gs enable left_ring')
+                send_command('wait 8; input /item "' .. r .. '" <me>; wait 6; gs enable ' .. slot .. '; gs c _phalanx')
                 return
             end
         end
         add_to_chat(167, 'No ' .. r .. ' in Inventory/Wardrobes.')
-        return
-    end
-    if c == 'sprout' then                                 -- Sprout Beret on (head locked) / off
-        SproutOn = not SproutOn
-        enable('head')
-        if SproutOn then equip({ head = 'Sprout Beret' }) disable('head') else idle_gear() end
-        add_to_chat(158, 'Sprout Beret: ' .. (SproutOn and 'ON' or 'OFF'))
         return
     end
     if c == '_moving' then
@@ -3660,6 +3662,14 @@ function self_command(command)
     idle_gear()
 end
 ]]);
+    if have.DW and have.__lockcmd == 'dw' then
+        add('-- /NIN or /DNC: your dual-wield weapons (/dw) go on by themselves; //gs c dw still switches them');
+        add('function sub_job_change(new, old)');
+        add("    DWOn = (new == 'NIN' or new == 'DNC')");
+        add('    if not midaction() then idle_gear() end');
+        add('end');
+        add('');
+    end
     add(actions.own_block());
     return table.concat(o, '\n') .. '\n', #built;
 end
@@ -4020,13 +4030,14 @@ local function warp()
 end
 
 -- EXP rings (/echad, /empress, /emperor, /anniversary, /decennial): lock the ring slot, YunaGearOpt equips and uses it
-local exp_rings = { echad = true, empress = true, emperor = true, anniversary = true, decennial = true };
+local exp_rings = { echad = true, empress = true, emperor = true, anniversary = true, decennial = true, sprout = true };
+local exp_slot = nil;
 local function use_exp(c)
-    gFunc.Disable('Ring1');
+    exp_slot = (c == 'sprout') and 'Head' or 'Ring1';  -- (the Sprout Beret is a head piece)
+    gFunc.Disable(exp_slot);
     warp_until = os.time() + 15;
     AshitaCore:GetChatManager():QueueCommand(1, '/ygo exp ' .. c);
 end
-local SproutOn = false;      -- /sprout: Sprout Beret on your head (locked) until /sprout again
 
 -- Phalanx received (logic from phalanx.lua): reads the action packet and notes when a Phalanx starts on you
 local phalanx_until = 0;
@@ -4144,14 +4155,6 @@ profile.HandleCommand = function(args)
         gFunc.Message('Leveling gear (level 30 and below): ' .. (LevelingOn and 'ON' or 'OFF'));
     elseif exp_rings[c] then
         use_exp(c);
-    elseif c == 'sprout' then
-        SproutOn = not SproutOn;
-        gFunc.Enable('Head');
-        if SproutOn then
-            AshitaCore:GetChatManager():QueueCommand(1, '/equip head "Sprout Beret"');
-            gFunc.Disable('Head');
-        end
-        gFunc.Message('Sprout Beret: ' .. (SproutOn and 'ON' or 'OFF'));
     elseif c == 'warp' then
         warp();
     end
@@ -4160,6 +4163,7 @@ end
 profile.HandleDefault = function()
     if warp_until and os.time() >= warp_until then
         gFunc.Enable('Ring1');
+        if exp_slot then gFunc.Enable(exp_slot); exp_slot = nil; end
         warp_until = nil;
     end
     local petAction = gData.GetPetAction();
@@ -4331,6 +4335,16 @@ profile.HandleWeaponskill = function()
     end
 end
 ]]);
+    if have.DW and have.__lockcmd == 'dw' then
+        add('-- /NIN or /DNC: your dual-wield weapons (/dw) go on by themselves when your subjob changes; /dw still switches them');
+        add('local ygo_default, ygo_sub = profile.HandleDefault, nil;');
+        add('profile.HandleDefault = function()');
+        add('    local sj = gData.GetPlayer().SubJob;');
+        add("    if sj ~= ygo_sub then ygo_sub = sj; DWOn = (sj == 'NIN' or sj == 'DNC'); end");
+        add('    ygo_default();');
+        add('end');
+        add('');
+    end
     add(actions.own_block());
     add('return profile;');
     return table.concat(o, '\n') .. '\n', #built;
@@ -4498,17 +4512,18 @@ end
 
 -- EXP rings (/echad, /empress... in the exported files, or /ygo exp <name>): equip it, wait for it to settle, use it
 actions.EXP_RINGS = { echad = 'Echad Ring', empress = 'Empress Band', emperor = 'Emperor Band',
-                      anniversary = 'Anniversary Ring', decennial = 'Decennial Ring' };
+                      anniversary = 'Anniversary Ring', decennial = 'Decennial Ring', sprout = 'Sprout Beret' };
 function actions.use_exp_ring(key)
     local name = actions.EXP_RINGS[(key or ''):lower()];
-    if name == nil then msg('Usage: /ygo exp echad | empress | emperor | anniversary | decennial'); return; end
+    if name == nil then msg('Usage: /ygo exp echad | empress | emperor | anniversary | decennial | sprout'); return; end
     if not bag_has(name, { 0, 8, 10, 11, 12, 13, 14, 15, 16 }) then
         msg('No ' .. name .. ' in Inventory/Wardrobes.');
         return;
     end
     local cm = AshitaCore:GetChatManager();
-    cm:QueueCommand(1, '/equip ring1 "' .. name .. '"');
-    msg(name .. ' equipped - using it in 8 seconds (the ring needs to settle first).');
+    local slot = (name == 'Sprout Beret') and 'head' or 'ring1';
+    cm:QueueCommand(1, '/equip ' .. slot .. ' "' .. name .. '"');
+    msg(name .. ' equipped - using it in 8 seconds (it needs to settle first).');
     after(8, function() cm:QueueCommand(1, '/item "' .. name .. '" <me>'); end);
 end
 

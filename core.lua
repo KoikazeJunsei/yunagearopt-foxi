@@ -6836,6 +6836,14 @@ function actions.calm_opts()
                 .. '\nOff: it never touches the jug, so your own macro picks it.\nRe-export after changing it.') then
             s.jug_pick = not jp; settings.save(); ui.dirty = true;
         end
+        if jp then
+            local jw = s.jug_window ~= false;
+            if item('##c_jugwin', 'Jugs window', jw,
+                    'On: the small BST jugs window shows while you are BST\n(pick the Call Beast / Bestial Loyalty jug, SAVE re-exports and reloads).'
+                    .. '\nSame as /ygo jugs.') then
+                s.jug_window = not jw; settings.save();
+            end
+        end
     end
     local ls = s.level_sets ~= false;
     if item('##c_lvs', 'Level sync gear', ls,

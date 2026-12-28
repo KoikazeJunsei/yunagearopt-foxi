@@ -1043,7 +1043,7 @@ local function build_sets(job_id)
     -- swap ammo either. Non-matching ammo (a Tathlum) makes the game take the bow off.
     if #jr > 0 then
         for _, entry in ipairs(list) do
-            if entry.range == nil then entry.no_ammo = true; end
+            if entry.range == nil then entry.no_ammo, entry.ammo_pick = true, true; end   -- (you can still pick one yourself)
         end
     end
     -- Jobs that keep one item in the range slot in EVERY set (BRD: the instrument). Swapping it resets TP, so
@@ -1315,7 +1315,7 @@ local function active_slots(desc, bis_only)
         -- Best in Slot view: the job's kept range piece (GEO Dunna, BRD Gjallarhorn) shows even when you don't own it yet
         if def.ranged and bis_only and desc.bis_range then use = true; end
         if def.key == 'ammo' and desc.range ~= nil and desc.range ~= 'both' then use = false; end
-        if def.key == 'ammo' and desc.no_ammo then use = false; end
+        if def.key == 'ammo' and desc.no_ammo then use = (desc.ammo_pick and not bis_only) and true or false; end
         if def.key == 'ammo' and bis_only and desc.bis_ammo then use = true; end         -- NIN: Yoru Shuriken, owned or not
         -- ...and any slot the job's BiS reference set lists (COR / WAR weapons), so everyone sees the full BiS
         if not use and bis_only and desc.abbr and ((BIS_REF[desc.abbr] or {})[desc.id] or {})[def.key] then use = true; end
@@ -1396,6 +1396,12 @@ function actions.opt0(job_id, desc, pins, pool)
         local p2 = {};                                   -- (a copy: the saved picks stay as they are)
         for k, v in pairs(pins) do p2[k] = v; end
         p2.ammo = false;                                 -- "Swap ammo" off: this job's sets leave the ammo slot alone
+        pins = p2;
+    end
+    if not pure and desc.ammo_pick and pins.ammo == nil then
+        local p2 = {};                                   -- (SAM with a bow: no ammo unless you picked one - a Tathlum takes the bow off)
+        for k, v in pairs(pins) do p2[k] = v; end
+        p2.ammo = false;
         pins = p2;
     end
     if not pure and (desc.id == 'CallBeast' or desc.id == 'BestialLoyalty') and s.jug_pick == false then
@@ -4445,6 +4451,7 @@ end
 -- LegacyAC: /la load (Name_JOB.xml), LuAshitacast: /lac load. GearSwap runs in Windower, so it can't be done from here.
 function actions.reload_after_export(kind)
     local abbr = JOBS[ui.job];
+    if s.last_export ~= kind then s.last_export = kind; pcall(settings.save); end
     local on_job = player_call(function(p) return p:GetMainJob(); end, 0) == ui.job;
     if kind == 'gs' then
         msg('  In Windower, load it with: //gs reload');
@@ -6519,6 +6526,52 @@ function actions.import_menu()
     if imgui.IsItemHovered() then imgui.SetTooltip(actions.import_xml_tip()); end
     imgui.EndPopup();
 end
+-- BST jug window: shows while you are BST (/ygo jugs hides / shows it). Pick the jug for Call Beast and for Bestial
+-- Loyalty, then SAVE exports your BST file again (the kind you exported last) and reloads it.
+function actions.jug_window()
+    if s.jug_window == false or s.jug_pick == false then return; end
+    local bst = nil;
+    for id, a in pairs(JOBS) do if a == 'BST' then bst = id; end end
+    if bst == nil or main_job() ~= bst then ui.jw_scanned = nil; return; end
+    if not ui.jw_scanned then ui.jw_scanned = true; pcall(scan); end
+    imgui.SetNextWindowPos({ 30, 560 }, ImGuiCond_FirstUseEver);
+    local open = { true };
+    if imgui.Begin('BST jugs##ygo_jugs', open, bit.bor(ImGuiWindowFlags_NoCollapse, ImGuiWindowFlags_AlwaysAutoResize)) then
+        local jugs = actions.owned_jugs(bst);
+        if #jugs == 0 then
+            imgui.TextColored(C.muted, 'No jug pets in your bags.');
+        else
+            for _, w in ipairs({ { 'cb', 'Call Beast' }, { 'bl', 'Bestial Loyalty' } }) do
+                imgui.AlignTextToFramePadding();
+                imgui.TextColored(C.gold, w[2]);
+                imgui.SameLine(130);
+                imgui.PushItemWidth(220);
+                local cur = jugs[actions.jug_idx(w[1], jugs)];
+                if imgui.BeginCombo('##jw_' .. w[1], cur) then
+                    for _, n in ipairs(jugs) do
+                        if imgui.Selectable(n, n == cur) then s['jug_' .. w[1]] = n; pcall(settings.save); ui.dirty = true; end
+                    end
+                    imgui.EndCombo();
+                end
+                imgui.PopItemWidth();
+            end
+            local kind = s.last_export or 'xml';
+            if accent_button('SAVE##jw_save', { 352, 28 }, true) then
+                local keep = ui.job;
+                ui.job = bst;
+                local ok, err = pcall(function() scan(); EXPORTS[kind].run(); actions.reload_after_export(kind); end);
+                ui.job = keep;
+                ui.dirty = true;
+                if not ok then msg('Could not save the jugs: ' .. tostring(err)); end
+            end
+            if imgui.IsItemHovered() then
+                imgui.SetTooltip('Exports your BST ' .. EXPORTS[kind].label .. ' again with these jugs and reloads it.');
+            end
+        end
+    end
+    imgui.End();
+    if not open[1] then s.jug_window = false; pcall(settings.save); msg('BST jug window hidden. /ygo jugs shows it again.'); end
+end
 function actions.export_menu()
     if not imgui.BeginPopup('ygo_export_menu') then return; end
     imgui.TextColored(C.muted, 'Export every ' .. JOBS[ui.job] .. ' set + rules');
@@ -8447,6 +8500,7 @@ ashita.events.register('d3d_present', 'ygo_present', function()
     run_timers(); look.watch();
     if ui.late_cure_at then pcall(actions.late_cure_tick); end
     draw_ui();
+    pcall(actions.jug_window);                                       -- (BST: the small jug window)
     do local oku = pcall(actions.upd_frame); if not oku then actions.UPD = false; end end
     pcall(actions.ty_frame);                                         -- (the one-time thank-you card)
 end);
@@ -8623,6 +8677,10 @@ ashita.events.register('command', 'ygo_command', function(e)
         actions.crafter(args[3], false, args[4]);
     elseif sub == 'fishing' or sub == 'fish' then
         actions.crafter(args[3], true);
+    elseif sub == 'jugs' or sub == 'jug' then                         -- /ygo jugs: the BST jug window on / off
+        s.jug_window = (s.jug_window == false);
+        pcall(settings.save);
+        msg('BST jug window: ' .. (s.jug_window and 'ON (shows while you are BST)' or 'OFF') .. '. /ygo jugs switches it.');
     elseif sub == 'exp' then
         actions.use_exp_ring(args[3]);
     elseif sub == 'lockstyle' or sub == 'ls' then

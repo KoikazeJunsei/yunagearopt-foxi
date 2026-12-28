@@ -6536,40 +6536,62 @@ function actions.jug_window()
     if not ui.jw_scanned then ui.jw_scanned = true; pcall(scan); end
     imgui.SetNextWindowPos({ 30, 560 }, ImGuiCond_FirstUseEver);
     local open = { true };
-    if imgui.Begin('BST jugs##ygo_jugs', open, bit.bor(ImGuiWindowFlags_NoCollapse, ImGuiWindowFlags_AlwaysAutoResize)) then
-        local jugs = actions.owned_jugs(bst);
-        if #jugs == 0 then
-            imgui.TextColored(C.muted, 'No jug pets in your bags.');
-        else
-            for _, w in ipairs({ { 'cb', 'Call Beast' }, { 'bl', 'Bestial Loyalty' } }) do
-                imgui.AlignTextToFramePadding();
-                imgui.TextColored(C.gold, w[2]);
-                imgui.SameLine(130);
-                imgui.PushItemWidth(220);
-                local cur = jugs[actions.jug_idx(w[1], jugs)];
-                if imgui.BeginCombo('##jw_' .. w[1], cur) then
-                    for _, n in ipairs(jugs) do
-                        if imgui.Selectable(n, n == cur) then s['jug_' .. w[1]] = n; pcall(settings.save); ui.dirty = true; end
+    local nc, nv = push_theme();                                     -- (the YunaGearOpt look: dark glass, gold, Segoe UI)
+    local fontpushed = actions.push_font();
+    imgui.PushStyleColor(ImGuiCol_Border, { C.gold[1], C.gold[2], C.gold[3], 0.35 });
+    imgui.PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1);
+    local ok_draw = pcall(function()
+        if imgui.Begin('BST jugs##ygo_jugs', open, bit.bor(ImGuiWindowFlags_NoTitleBar, ImGuiWindowFlags_NoCollapse,
+                ImGuiWindowFlags_AlwaysAutoResize, ImGuiWindowFlags_NoScrollbar)) then
+            title_text('BST', 1.0, C.text);
+            imgui.SameLine(0, 4);
+            title_text('JUGS', 1.0, C.gold);
+            imgui.SameLine(330);
+            if actions.header_icon('##jw_close', 'close') then open[1] = false; end
+            local lx, ly = imgui.GetCursorScreenPos();
+            gold_line(imgui.GetWindowDrawList(), lx, ly, lx + 352, 0.5);
+            imgui.Dummy({ 1, 6 });
+            local jugs = actions.owned_jugs(bst);
+            if #jugs == 0 then
+                imgui.TextColored(C.muted, 'No jug pets in your bags.');
+            else
+                for _, w in ipairs({ { 'cb', 'Call Beast' }, { 'bl', 'Bestial Loyalty' } }) do
+                    imgui.AlignTextToFramePadding();
+                    imgui.TextColored(C.gold, w[2]);
+                    imgui.SameLine(140);
+                    imgui.PushItemWidth(212);
+                    local cur = jugs[actions.jug_idx(w[1], jugs)];
+                    if imgui.BeginCombo('##jw_' .. w[1], cur) then
+                        for _, n in ipairs(jugs) do
+                            if imgui.Selectable(n, n == cur) then s['jug_' .. w[1]] = n; pcall(settings.save); ui.dirty = true; end
+                        end
+                        imgui.EndCombo();
                     end
-                    imgui.EndCombo();
+                    imgui.PopItemWidth();
                 end
-                imgui.PopItemWidth();
-            end
-            local kind = s.last_export or 'xml';
-            if accent_button('SAVE##jw_save', { 352, 28 }, true) then
-                local keep = ui.job;
-                ui.job = bst;
-                local ok, err = pcall(function() scan(); EXPORTS[kind].run(); actions.reload_after_export(kind); end);
-                ui.job = keep;
-                ui.dirty = true;
-                if not ok then msg('Could not save the jugs: ' .. tostring(err)); end
-            end
-            if imgui.IsItemHovered() then
-                imgui.SetTooltip('Exports your BST ' .. EXPORTS[kind].label .. ' again with these jugs and reloads it.');
+                imgui.Dummy({ 1, 4 });
+                local kind = s.last_export or 'xml';
+                if accent_button('SAVE##jw_save', { 352, 30 }, true) then
+                    local keep = ui.job;
+                    ui.job = bst;
+                    local ok, err = pcall(function() scan(); EXPORTS[kind].run(); actions.reload_after_export(kind); end);
+                    ui.job = keep;
+                    ui.dirty = true;
+                    if not ok then msg('Could not save the jugs: ' .. tostring(err)); end
+                end
+                if imgui.IsItemHovered() then
+                    imgui.SetTooltip('Exports your BST ' .. EXPORTS[kind].label .. ' again with these jugs and reloads it.');
+                end
             end
         end
-    end
-    imgui.End();
+        imgui.End();
+    end);
+    imgui.PopStyleVar(1);
+    imgui.PopStyleColor(1);
+    if fontpushed then imgui.PopFont(); end
+    imgui.PopStyleVar(nv);
+    imgui.PopStyleColor(nc);
+    if not ok_draw then return; end
     if not open[1] then s.jug_window = false; pcall(settings.save); msg('BST jug window hidden. /ygo jugs shows it again.'); end
 end
 function actions.export_menu()

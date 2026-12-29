@@ -892,8 +892,28 @@ return {
         Apex     = { head = 'Apex Hatsuburi',  body = 'Apex Togi',       hands = 'Apex Kote',
                      legs = 'Apex Haidate',    feet = 'Apex Sune-Ate' },
     },
-    -- BST: precious jugs never put in the /jug list (Call Beast / Bestial Loyalty would use them up)
+    -- BST: precious jugs Call Beast never uses (it would use them up). Bestial Loyalty can (it keeps the jug).
     jug_exclude = { 'Sun Water', 'Fun Dip' },
+    -- BST: every CatsEyeXI jug up to level 75 { item, level, pet } (checked on the CatsEyeXI item list 2026-12-29)
+    jugs = {
+        { 'Carrot Broth', 10, 'Hare Familiar' },         { 'Herbal Broth', 15, 'Sheep Familiar' },
+        { 'Fish Broth', 23, 'Crab Familiar' },           { 'Fish Oil Broth', 23, 'Courier Carrie' },
+        { 'Wormy Broth', 23, 'Slippery Silas' },         { 'Alchemist Water', 23, 'Homunculus' },
+        { 'Humus', 28, 'Flowerpot Bill' },               { 'Meat Broth', 28, 'Tiger Familiar' },
+        { 'Grass. Broth', 28, 'Flytrap Familiar' },      { 'Bug Broth', 33, 'Mayfly Familiar' },
+        { 'Carrion Broth', 33, 'Lizard Familiar' },      { 'Seedbed Soil', 33, 'Funguar Familiar' },
+        { 'Mole Broth', 33, 'Eft Familiar' },            { 'Tree Sap', 38, 'Beetle Familiar' },
+        { 'Antica Broth', 38, 'Antlion Familiar' },      { 'F. Carrot Broth', 43, 'Keeneared Steffi' },
+        { 'S. Herbal Broth', 43, 'Lullaby Melodia' },    { 'Blood Broth', 43, 'Diremite Familiar' },
+        { 'Rich Humus', 51, 'Flowerpot Ben' },           { 'W. Meat Broth', 51, 'Saber Siravarde' },
+        { 'Qdv. Bug Broth', 53, 'Shellbuster Orob' },    { 'C. Carrion Broth', 53, 'Coldblood Como' },
+        { 'N. Grass. Broth', 53, 'Voracious Audrey' },   { 'L. Mole Broth', 58, 'Ambusher Allie' },
+        { 'Scarlet Sap', 63, 'Panzer Galahad' },         { 'C. Blood Broth', 63, 'Lifedrinker Lars' },
+        { 'F. Antica Broth', 63, 'Chopsuey Chucky' },    { 'L. Carrot Broth', 75, 'Lucky Lulush' },
+        { 'Lucky Broth', 75, 'Faithful Falcorr' },       { 'Briny Broth', 75, 'Dapper Mac' },
+        { 'Auroral Broth', 75, 'Turbid Toloi' },         { 'Sun Water', 75, 'Amigo Sabotender' },
+        { 'Fun Dip', 75, 'Dirty Sanchez' },
+    },
 
     -- Job -> { 2-hour ability, Summit family, [extra pieces worn with it] }
     sp_abilities = {

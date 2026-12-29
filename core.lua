@@ -757,15 +757,79 @@ function actions.owned_jugs(job_id)
     local list, seen, lvl = {}, {}, job_level(job_id);
     for _, it in ipairs(owned) do
         if bit.band(it.slots, 0x0008) ~= 0 and it.jobs == bit.lshift(1, job_id) and not seen[it.name]
-            and (s.ignore_level or it.level <= lvl) and not in_list(data.jug_exclude or {}, it.name) then
+            and (s.ignore_level or it.level <= lvl) then
             seen[it.name] = true;
             table.insert(list, it);
+        end
+    end
+    -- (a jug picked from the full list that is not in your bags yet still goes in the file: it works once you have it)
+    for _, w in ipairs({ 'cb', 'bl' }) do
+        local j = actions.jug_info(s['jug_' .. w]);
+        if j and not seen[j[1]] and (s.ignore_level or j[2] <= lvl) and not (w == 'cb' and actions.jug_skip(j[1])) then
+            seen[j[1]] = true;
+            table.insert(list, { name = j[1], level = j[2] });
         end
     end
     table.sort(list, function(a, b) if a.level ~= b.level then return a.level > b.level; end return a.name < b.name; end);
     local names = {};
     for _, it in ipairs(list) do table.insert(names, it.name); end
     return names;
+end
+
+-- BST: Sun Water / Fun Dip (data.jug_exclude): Call Beast never uses them, Bestial Loyalty can (it keeps the jug)
+function actions.jug_skip(name)
+    return in_list(data.jug_exclude or {}, name);
+end
+-- BST: { item, level, pet } for a jug name (data.jugs), or nil
+function actions.jug_info(name)
+    if type(name) ~= 'string' then return nil; end
+    for _, j in ipairs(data.jugs or {}) do if j[1] == name then return j; end end
+    return nil;
+end
+-- BST: "Sun Water - Amigo Sabotender"
+function actions.jug_label(name)
+    local j = actions.jug_info(name);
+    return (j and j[3]) and (name .. ' - ' .. j[3]) or tostring(name);
+end
+-- BST: the jugs to pick from for Call Beast ('cb') / Bestial Loyalty ('bl'): yours first, then every other
+-- CatsEyeXI jug up to your level. { name, have }
+function actions.jug_options(which, job_id)
+    local out, seen, lvl = {}, {}, job_level(job_id);
+    for _, n in ipairs(actions.owned_jugs(job_id)) do
+        if not (which == 'cb' and actions.jug_skip(n)) then
+            local have = false;
+            for _, it in ipairs(owned) do if it.name == n then have = true; break; end end
+            if have then seen[n] = true; table.insert(out, { name = n, have = true }); end
+        end
+    end
+    local rest = {};
+    for _, j in ipairs(data.jugs or {}) do
+        if not seen[j[1]] and (s.ignore_level or j[2] <= lvl) and not (which == 'cb' and actions.jug_skip(j[1])) then
+            table.insert(rest, j);
+        end
+    end
+    table.sort(rest, function(a, b) if a[2] ~= b[2] then return a[2] > b[2]; end return a[1] < b[1]; end);
+    for _, j in ipairs(rest) do table.insert(out, { name = j[1], have = false }); end
+    return out;
+end
+-- BST: the jug dropdown (jugs window and the Call Beast / Bestial Loyalty set page)
+function actions.jug_combo(id, which, job_id, width)
+    local jugs = actions.owned_jugs(job_id);
+    local i = actions.jug_idx(which, jugs);
+    local cur = jugs[i] and actions.jug_label(jugs[i]) or 'none';
+    imgui.PushItemWidth(width);
+    if imgui.BeginCombo(id, cur) then
+        for _, o in ipairs(actions.jug_options(which, job_id)) do
+            local label = actions.jug_label(o.name) .. (o.have and '' or '   (not in bags)');
+            if not o.have then imgui.PushStyleColor(ImGuiCol_Text, C.muted); end
+            if imgui.Selectable(label .. '##' .. o.name, o.name == jugs[i]) then
+                s['jug_' .. which] = o.name; pcall(settings.save); ui.dirty = true;
+            end
+            if not o.have then imgui.PopStyleColor(1); end
+        end
+        imgui.EndCombo();
+    end
+    imgui.PopItemWidth();
 end
 
 -- BST Reward: the best pet food you own and can use (data.pet_foods, best first)
@@ -782,8 +846,15 @@ end
 -- BST: the jug Call Beast ('cb') / Bestial Loyalty ('bl') puts on: the one you picked (s.jug_cb / s.jug_bl), else your best
 function actions.jug_idx(which, jugs)
     local want = s['jug_' .. which];
-    for i, n in ipairs(jugs) do if n == want then return i; end end
-    return 1;
+    for i, n in ipairs(jugs) do if n == want and not (which == 'cb' and actions.jug_skip(n)) then return i; end end
+    for i, n in ipairs(jugs) do if not actions.jug_skip(n) then return i; end end
+    return (which == 'cb') and 0 or 1;                                 -- (Call Beast: nothing, never a precious jug)
+end
+-- The jugs Call Beast never uses, as a Lua table literal for the exports ({ ['Sun Water'] = true, ... })
+function actions.jug_skip_literal()
+    local parts = {};
+    for _, n in ipairs(data.jug_exclude or {}) do table.insert(parts, string.format('[%q] = true', n)); end
+    return '{ ' .. table.concat(parts, ', ') .. ' }';
 end
 
 -- The jug list as a Lua table literal for the exports
@@ -2523,8 +2594,12 @@ local function build_full_xml(job_id)
         for _, jv in ipairs({ { '/jug', 'Jug', 'Call Beast jug: ' }, { '/loyaljug', 'Loyal', 'Bestial Loyalty jug: ' } }) do
             add('        <cmd input="' .. jv[1] .. '">');
             local chain = {};
-            for i, n in ipairs(jugs) do
-                local nxt = (i % #jugs) + 1;
+            local idx = {};                                          -- (Call Beast: never Sun Water / Fun Dip)
+            for i, n in ipairs(jugs) do if jv[2] ~= 'Jug' or not actions.jug_skip(n) then table.insert(idx, i); end end
+            if #idx == 0 then idx = { 0 }; end
+            for k, i in ipairs(idx) do
+                local nxt = idx[(k % #idx) + 1];
+                if nxt == 0 then break; end
                 table.insert(chain, { cond = attr('advanced', '$' .. jv[2] .. '=' .. i), body = function(o, ind)
                     table.insert(o, string.format('%s<setvar name="%s" value="%d" />', ind, jv[2], nxt));
                     table.insert(o, string.format('%s<addtochat color="158">%s%s</addtochat>', ind, jv[3], xml_escape(jugs[nxt])));
@@ -2864,7 +2939,9 @@ local function build_full_xml(job_id)
             for _, jv in ipairs({ { 'Call Beast', 'Jug' }, { 'Bestial Loyalty', 'Loyal' } }) do
                 add(string.format('        <if %s>', attr('ad_name', jv[1])));
                 for i, n in ipairs(jugs) do
-                    add(string.format('            <if %s><equip><ammo>%s</ammo></equip></if>', attr('advanced', '$' .. jv[2] .. '=' .. i), xml_escape(n)));
+                    if jv[2] ~= 'Jug' or not actions.jug_skip(n) then
+                        add(string.format('            <if %s><equip><ammo>%s</ammo></equip></if>', attr('advanced', '$' .. jv[2] .. '=' .. i), xml_escape(n)));
+                    end
                 end
                 add('        </if>');
             end
@@ -3235,6 +3312,7 @@ local function build_gearswap(job_id)
     add("    LevelingOn = true     -- //gs c leveling: your Leveling set while you are level 30 or below");
     add('    -- BST: your jug pets; //gs c jug picks the one Call Beast puts on, //gs c loyaljug the one for Bestial Loyalty');
     add('    jugs, JugIdx, LoyalIdx = ' .. actions.jug_literal(jugs) .. ', ' .. actions.jug_idx('cb', jugs) .. ', ' .. actions.jug_idx('bl', jugs));
+    add('    JugSkip = ' .. actions.jug_skip_literal() .. '   -- (Call Beast never uses these: Bestial Loyalty keeps the jug)');
     for _, b in ipairs(built) do
         if b.desc.lockstyle then
             add('');
@@ -3485,7 +3563,7 @@ function precast(spell)
     elseif ja_map[spell.english] then
         eq(ja_map[spell.english])
     end
-    if spell.english == 'Call Beast' and jugs and jugs[JugIdx] then equip({ ammo = jugs[JugIdx] }) end
+    if spell.english == 'Call Beast' and jugs and jugs[JugIdx] and not JugSkip[jugs[JugIdx] or ''] then equip({ ammo = jugs[JugIdx] }) end
     if spell.english == 'Bestial Loyalty' and jugs and jugs[LoyalIdx] then equip({ ammo = jugs[LoyalIdx] }) end
 end
 
@@ -3650,7 +3728,13 @@ function self_command(command)
         add_to_chat(158, 'Automaton gear: ' .. (PetRangedOn and 'RANGED' or 'TANK'))
     elseif c == 'jug' then
         if jugs == nil or #jugs == 0 then add_to_chat(167, 'No jug pets in your bags.') return end
-        JugIdx = JugIdx % #jugs + 1
+        for _ = 1, #jugs do
+            JugIdx = JugIdx % #jugs + 1
+            local jn = jugs[JugIdx]
+            if not JugSkip[jn] then break end
+        end
+        local jn = jugs[JugIdx]
+        if JugSkip[jn] then add_to_chat(167, 'No jugs for Call Beast.') return end
         add_to_chat(158, 'Call Beast jug: ' .. jugs[JugIdx])
         return
     elseif c == 'loyaljug' then
@@ -3896,6 +3980,7 @@ local function build_lac(job_id)
     add('local slash_cmds = ' .. actions.slash_cmds(have) .. ';');
     add('-- BST: your jug pets; /jug picks the one Call Beast puts on, /loyaljug the one for Bestial Loyalty');
     add('local jugs, JugIdx, LoyalIdx = ' .. actions.jug_literal(jugs) .. ', ' .. actions.jug_idx('cb', jugs) .. ', ' .. actions.jug_idx('bl', jugs) .. ';');
+    add('local JugSkip = ' .. actions.jug_skip_literal() .. ';   -- (Call Beast never uses these: Bestial Loyalty keeps the jug)');
     add([[
 local Mode, MB, TH, RefreshOn, DWOn = 'normal', false, false, false, false;
 local RegainOn = false;
@@ -4147,7 +4232,13 @@ profile.HandleCommand = function(args)
         gFunc.Message('Automaton gear: ' .. (PetRangedOn and 'RANGED' or 'TANK'));
     elseif c == 'jug' then
         if #jugs == 0 then gFunc.Message('No jug pets in your bags.'); return; end
-        JugIdx = JugIdx % #jugs + 1;
+        for _ = 1, #jugs do
+            JugIdx = JugIdx % #jugs + 1;
+            local jn = jugs[JugIdx];
+            if not JugSkip[jn] then break; end
+        end
+        local jn = jugs[JugIdx];
+        if JugSkip[jn] then gFunc.Message('No jugs for Call Beast.'); return; end
         gFunc.Message('Call Beast jug: ' .. jugs[JugIdx]);
     elseif c == 'loyaljug' then
         if #jugs == 0 then gFunc.Message('No jug pets in your bags.'); return; end
@@ -4245,7 +4336,7 @@ profile.HandleAbility = function()
     elseif sp_map[name] then eq(sp_map[name]);
     elseif ja_map[name] then eq(ja_map[name]);
     end
-    if name == 'Call Beast' and jugs[JugIdx] then gFunc.Equip('Ammo', jugs[JugIdx]); end
+    if name == 'Call Beast' and jugs[JugIdx] and not JugSkip[jugs[JugIdx] or ''] then gFunc.Equip('Ammo', jugs[JugIdx]); end
     if name == 'Bestial Loyalty' and jugs[LoyalIdx] then gFunc.Equip('Ammo', jugs[LoyalIdx]); end
 end
 
@@ -6551,23 +6642,12 @@ function actions.jug_window()
             local lx, ly = imgui.GetCursorScreenPos();
             gold_line(imgui.GetWindowDrawList(), lx, ly, lx + 352, 0.5);
             imgui.Dummy({ 1, 6 });
-            local jugs = actions.owned_jugs(bst);
-            if #jugs == 0 then
-                imgui.TextColored(C.muted, 'No jug pets in your bags.');
-            else
+            do
                 for _, w in ipairs({ { 'cb', 'Call Beast' }, { 'bl', 'Bestial Loyalty' } }) do
                     imgui.AlignTextToFramePadding();
                     imgui.TextColored(C.gold, w[2]);
                     imgui.SameLine(140);
-                    imgui.PushItemWidth(212);
-                    local cur = jugs[actions.jug_idx(w[1], jugs)];
-                    if imgui.BeginCombo('##jw_' .. w[1], cur) then
-                        for _, n in ipairs(jugs) do
-                            if imgui.Selectable(n, n == cur) then s['jug_' .. w[1]] = n; pcall(settings.save); ui.dirty = true; end
-                        end
-                        imgui.EndCombo();
-                    end
-                    imgui.PopItemWidth();
+                    actions.jug_combo('##jw_' .. w[1], w[1], bst, 212);
                 end
                 imgui.Dummy({ 1, 4 });
                 local kind = s.last_export or 'xml';
@@ -6764,22 +6844,12 @@ function actions.craft_opts()                                       -- Crafting 
     imgui.TextColored(C.muted, 'Click a slot to change a piece. /crafter <craft> <1-5> puts a set on (swaps pause) until /crafter again.');
 end
 function actions.jug_choice(which)                                    -- BST: which jug this set's ability calls
-    local jugs = actions.owned_jugs(ui.job);
     imgui.SetCursorPosX(imgui.GetCursorPosX() + actions.sc(8));
     imgui.AlignTextToFramePadding();
     local what = (which == 'cb') and 'Call Beast' or 'Bestial Loyalty';
     imgui.TextColored(C.muted, 'Jug for ' .. what .. ':');
     imgui.SameLine(0, 8);
-    if #jugs == 0 then imgui.TextColored(C.muted, 'no jug pets in your bags'); return; end
-    local cur = jugs[actions.jug_idx(which, jugs)];
-    imgui.PushItemWidth(actions.sc(240));
-    if imgui.BeginCombo('##jug_' .. which, cur) then
-        for _, n in ipairs(jugs) do
-            if imgui.Selectable(n, n == cur) then s['jug_' .. which] = n; pcall(settings.save); ui.dirty = true; end
-        end
-        imgui.EndCombo();
-    end
-    imgui.PopItemWidth();
+    actions.jug_combo('##jug_' .. which, which, ui.job, actions.sc(300));
     imgui.SameLine(0, 10);
     imgui.TextColored(C.muted, 'In game: ' .. ((which == 'cb') and '/jug' or '/loyaljug') .. ' changes it. Re-export after picking.');
 end

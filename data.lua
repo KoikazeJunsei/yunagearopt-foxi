@@ -947,6 +947,7 @@ return {
     -- (Kupo Suit in Movement over the Idle legs kept swapping on and off while running).
     covers = {
         -- covers head
+        ['Black Tunic'] = { 'head' },
         ['Black Cloak'] = { 'head' },
         ['C.C. Cloak +1'] = { 'head' },
         ['C.C. Cloak +2'] = { 'head' },

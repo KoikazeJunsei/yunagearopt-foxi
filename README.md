@@ -1,4 +1,10 @@
-# YunaGearOpt
+# YunaGearOpt (FOXI fork)
+
+> **FOXI fork:** This branch adapts YunaGearOpt for **XI: Forever Offline (FOXI)** with Altonis on VanaCore.
+> Fork: https://github.com/KoikazeJunsei/yunagearopt-foxi
+> Based on YunaGearOpt by Yunas - https://github.com/YunasXI/yunagearopt
+>
+> The original addon and this fork are licensed under GNU GPL v3.0 with the attribution term in `NOTICE`. Original work and credits belong to Yunas.
 
 An [Ashita v4](https://www.ashitaxi.com/) addon that scans all the gear on your character and lets you build and tweak your favorite sets directly in-game. Based on item stats (augments included), it automatically picks everything you need for optimized sets, and with a single click exports a complete file for your job:
 
@@ -35,6 +41,8 @@ Commands (`/ygo` or `/yunagearopt`):
 | --- | --- |
 | `/ygo` | Toggle the window (rescans your gear) |
 | `/ygo scan` | Rescan your bags |
+| `/ygo trove` | Show the XITrove snapshot status (stacks, account, revision, cache/read time, lock state) |
+| `/ygo trove refresh` | Re-read XITrove from the local database (read-only; after Trove changes, then re-export) |
 | `/ygo export` (or `xml`) | Export the LegacyAC XML for your main job |
 | `/ygo warp` | Warp: uses a Scroll of Instant Warp if you have one, otherwise equips and uses your Warp Ring |
 | `/nexus` | Equips your Nexus Cape and uses it when it is ready (teleport to your party leader); your sets come back after |
@@ -68,6 +76,15 @@ Every export first opens a **Before you export** window. It lists exactly which 
 **Your own code:** the LuAshitacast and GearSwap files end with a section marked `YOUR OWN CODE: start` / `YOUR OWN CODE: end`. Put your own aliases, toggles and commands there: YunaGearOpt keeps everything between those two lines when you export again, so you never have to redo them. A profile made before this section existed is backed up once (`JOB_backup_<date>.lua`) the first time you export, so you can move your changes into the section.
 
 **Level sync gear:** every export also works out, for each set, your best gear at every lower level where your gear changes (only the slots that change; your weapons stay). In game the file picks it by your current level, so level sync, leveling up again or prestige need no new export, only new gear does. Turn it off or on with `/ygo levelsync off` / `/ygo levelsync on` (then export again). To see or change it, use **LEVEL < 75 >** in the set header (or `/ygo preview 52`): the cards show what that set wears at that level, and a piece you pick while previewing is used at that level and below (your normal set stays as it is). Shift + click moves 10 levels; back at your own level the normal view returns.
+
+## XITrove (VanaCore read-only scan)
+
+On VanaCore with XIForever's local XITrove warehouse on this PC, YunaGearOpt reads the current character's Trove rows (`warehouse_account` / `warehouse_item`) **read-only** through the local loopback MariaDB. It never withdraws items, never writes to the database, and never prints or exposes credentials: the login is read from `server\settings\network.lua` and passed to `mariadb\bin\mysql.exe` through a private `--defaults-extra-file` that is deleted when the query ends.
+
+- **What is included:** non-empty gear stacks are added to your owned item pool marked `where = 'Trove'` / `trove = true`. Their `extra` blob (24 bytes, same format as `char_inventory.extra`) is decoded through the normal `compute_base` path, so Trove augments count toward scoring and Best in Slot comparisons. Shared account troves and hardcore characters' own troves are selected exactly as XITrove does.
+- **Never auto-equipped or exported:** Trove items are scored and compared in the window, but exports (LegacyAC XML, LuAshitacast, GearSwap) and auto-equip leave them out by default (`trove_equip = false`, no opt-in UI yet). Withdraw a piece from Trove into Inventory/Wardrobe before exporting or equipping a set that uses it.
+- **Non-blocking startup and cache:** the first query per character starts asynchronously after login (one query per login/manual refresh; never per frame). The last successful snapshot is cached in `trove_cache.txt` beside the addon and shown immediately on the next login while the fresh query runs.
+- **Refresh strategy after Trove changes:** after moving items into or out of Trove, run `/ygo trove refresh` (or use `/ygo trove` for status). When it finishes, your owned pool is rescanned automatically if the window has been opened; otherwise open `/ygo` to scan. Then **re-export** XML / LuAshicast / GearSwap for the jobs whose sets you want updated, because exported files are static snapshots. `/ygo scan` only rescans client bags; it does not query XITrove. If the local database is unavailable or the query fails, `/ygo trove` reports the error and the last cached snapshot remains in use.
 
 ## Score and Best in Slot
 
@@ -139,6 +156,8 @@ Exports are git-ignored. Only gear in bags LegacyAC can equip from (Inventory an
 | `stats.lua` | Stat parsing |
 | `augments.lua` | Augment parsing |
 | `server_stats.lua` | Real base stats per item from the CatsEyeXI server, used before reading item descriptions |
+| `trove.lua` | Read-only XITrove warehouse query for FOXI/VanaCore; async local DB reader with cache and no writes |
+| `foxi_mods.lua` | Generated FOXI/Altonis server item stats (`xiforever.item_mods`), overlaid on VanaCore item data |
 | `fonts/` | AvantGarde (TeX Gyre Adventor, GUST Font License), the window's font |
 | `LICENSE`, `NOTICE` | GNU GPL v3.0 and the author-credit term |
 

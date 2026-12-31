@@ -2,7 +2,7 @@ addon.name    = 'yunagearopt';
 addon.author  = 'Yunas';
 addon.version = '1.1.108';   -- the release workflow sets this to the release number
 addon.desc    = 'Builds every set for a job from the gear you own (augments included) and exports LegacyAC XML, LuAshitacast and GearSwap.';
-addon.link    = 'https://github.com/YunasXI/yunagearopt';
+addon.link    = 'https://github.com/KoikazeJunsei/yunagearopt-foxi';
 -- YunaGearOpt - Copyright (C) 2026 Yunas (https://github.com/YunasXI) - GPL-3.0 with an author-credit term: see LICENSE and NOTICE
 
 -- This file (core.lua) runs under the entry, yunagearopt.lua, which sets YGO_NATIVE: on VanaCore (a VanaCore addon) and
@@ -224,7 +224,8 @@ local defaults = T{ ignore_level = false, dw_mode = 1, weapons = true, compact =
                     mini_logo = false,   -- minimised to the floating logo
                     macros = T{},        -- macro book / page per job: JOB -> { book, page }
                     ammo_swap = T{},     -- "Swap ammo" per job: JOB -> true / false (unset = the job's default)
-                    weapon_swap = T{} }; -- "Swap weapons" per job: JOB -> true / false (unset = on)
+                    weapon_swap = T{},   -- "Swap weapons" per job: JOB -> true / false (unset = on)
+                    trove_equip = false }; -- no opt-in yet: Trove items are scored/BiS only, never exported or equipped
 local s = settings.load(defaults);
 s.picks = actions.plain(s.picks or {});
 s.set_removed = actions.plain(s.set_removed or {});
@@ -244,6 +245,7 @@ actions.fix_weapon_mode();
 local S, data, AUG = nil, nil, {};
 local BIS_REF = {};   -- bis.lua: curated Best in Slot sets per job
 local SERVER = {};    -- server_stats.lua: real base stats per item id from the CatsEyeXI server
+local FOXI_MODS = {}; -- foxi_mods.lua: actual FOXI server item_mods (Altonis overrides)
 
 -- Crafting / gathering gear (Weaver's / Tanner's cuffs, smocks, aprons, synergy gear...) never belongs in a combat set.
 -- Names need the possessive ("Miner's") so real gear such as Minerva's Ring is never caught by mistake.
@@ -258,7 +260,7 @@ local function is_craft_gear(name, desc)
     for _, w in ipairs(CRAFT_WORDS) do if text:find(w, 1, true) then return true; end end
     return false;
 end
-local owned, base_cache = {}, {};
+local owned, base_cache, base_cache_vc = {}, {}, {};
 
 local ui = {
     open = { false }, job = 1, set_idx = 1, sets = {}, desc = nil,
@@ -296,6 +298,17 @@ local function cover_key(n)
     return ((n or ''):lower():gsub('[^%w%+]', ''));
 end
 
+-- Body pieces that block the head slot in their item description ("Cannot equip headgear").
+local function description_covers(desc)
+    local t = (desc or ''):lower();
+    if t:find('cannot wear headgear', 1, true) or t:find('cannot equip headgear', 1, true)
+            or t:find('can not wear headgear', 1, true) or t:find('can not equip headgear', 1, true)
+            or t:find('cannot be worn with headgear', 1, true) then
+        return { 'head' };
+    end
+    return nil;
+end
+
 -- Slots a set leaves covered (Kupo Suit -> legs). The exports write them as 'displaced' / empty so the
 -- profile never equips something there, which would knock the suit off and start a swap loop.
 local function covered_slots(assign)
@@ -318,6 +331,8 @@ local function load_data()
     BIS_REF = (okB and type(b) == 'table') and b or {};
     local okV, v = pcall(dofile, base_path() .. 'server_stats.lua');
     SERVER = (okV and type(v) == 'table') and v or {};
+    local okF, f = pcall(dofile, base_path() .. 'foxi_mods.lua');
+    FOXI_MODS = (okF and type(f) == 'table') and f or {};
     for _, sets in pairs(BIS_REF) do                       -- crafting gear is never a BiS piece
         for _, slots in pairs(sets) do
             for slot, v in pairs(slots) do
@@ -538,26 +553,86 @@ end
 -- so for these the description is still read when the server data has nothing.
 local SCRIPTED = { 'berserk', 'warcry', 'aggressor', 'meditate', 'boost', 'sublimation', 'roll', 'rolldur', 'rolldelay', 'rollaoe', 'regain' };
 
--- Base stats for an item: overrides > server stats (server_stats.lua) > parsed description,
--- then stat_fix / stat_remove from data.lua
-local function compute_base(id, name, desc)
+-- VanaCore's own item stats (the Equipment window's view): server modifier names and units,
+-- augmented item data included. Converts them to GearOpt's stat keys/units.
+local function vc_item_stats(s)
+    local out = {};
+    local function add(name, value)
+        local d = s.stats and s.stats[name];
+        local label = (d and d.label) or name;
+        local key = S.normalize((label or name):lower():gsub('hand%-to%-hand', 'hand to hand'):gsub('h%-to%-h', 'hand to hand'));
+        if not key then
+            key = S.normalize(tostring(name):lower():gsub('_', ' '):gsub('%-', ' '));
+        end
+        if key then
+            local unit = tonumber(d and d.unit) or 1;
+            if unit == 0 then unit = 1; end
+            local v = (tonumber(value) or 0) / unit;
+            if S.ABS[key] then v = math.abs(v); end
+            out[key] = (out[key] or 0) + v;
+        end
+    end
+    for name, value in pairs(s.mods or {}) do add(name, value); end
+    for name, value in pairs(s.augments or {}) do add(name, value); end
+    return out;
+end
+
+-- Base stats for an item: overrides > VanaCore item_stats (actual effects, augments included)
+-- > server stats (server_stats.lua) > parsed description, then stat_fix / stat_remove from data.lua
+local function compute_base(id, name, desc, extra)
     local lname = name:lower();
     local base = ui.overrides[lname];
+    local vc_used = false;
     if base == nil then
-        base = base_cache[id];
+        local ckey = id;
+        if extra ~= nil and type(extra) == 'string' and #extra > 0 then ckey = id .. '|' .. extra; end
+        base = base_cache[ckey];
+        if base ~= nil then vc_used = base_cache_vc[ckey] == true; end
         if base == nil then
-            local server = SERVER[id];
-            if server then
-                base = {};
-                for k, v in pairs(server) do base[k] = v; end
+            local vc = nil;
+            local vc_available = vana ~= nil and vana.gamedata ~= nil and vana.gamedata.item_stats ~= nil;
+            if vc_available then
+                local api_extra = extra;
+                if type(extra) == 'string' and #extra > 24 then api_extra = extra:sub(1, 24); end
+                local ok, st = pcall(vana.gamedata.item_stats, id, api_extra);
+                if ok and type(st) == 'table' and st.mods ~= nil then
+                    vc = vc_item_stats(st);
+                end
+            end
+            if vc ~= nil then
+                base, vc_used = vc, true;
                 local parsed = parse_stats(desc);
                 for _, k in ipairs(SCRIPTED) do
                     if base[k] == nil and parsed[k] ~= nil then base[k] = parsed[k]; end
                 end
+                -- Preserve any recognised description stat VanaCore didn't expose (new/custom items).
+                for k, v in pairs(parsed) do
+                    if base[k] == nil then base[k] = v; end
+                end
             else
-                base = parse_stats(desc);
+                local server = SERVER[id];
+                if server then
+                    base = {};
+                    for k, v in pairs(server) do base[k] = v; end
+                    local parsed = parse_stats(desc);
+                    for _, k in ipairs(SCRIPTED) do
+                        if base[k] == nil and parsed[k] ~= nil then base[k] = parsed[k]; end
+                    end
+                else
+                    base = parse_stats(desc);
+                end
             end
-            base_cache[id] = base;
+            local fx = FOXI_MODS[id];
+            if fx ~= nil then
+                local merged = {};
+                for k, v in pairs(base) do merged[k] = v; end
+                for k, v in pairs(fx) do merged[k] = v; end
+                base = merged;
+            end
+            if not vc_available or vc_used then
+                base_cache[ckey] = base;
+                base_cache_vc[ckey] = vc_used;
+            end
         end
     end
     local fix = ui.stat_fix[lname];
@@ -574,7 +649,321 @@ local function compute_base(id, name, desc)
         for _, k in ipairs(remove) do trimmed[k] = nil; end
         base = trimmed;
     end
-    return base;
+    return base, vc_used;
+end
+
+----------------------------------------------------------------------------------------------------
+-- XITrove (VanaCore XIForever account warehouse): read-only snapshot
+-- Loaded once at startup and refreshed asynchronously (never per frame). Rows are marked where='Trove',
+-- trove=true and join the owned pool for scoring and BiS comparison, but exports/auto-equip skip them
+-- unless s.trove_equip is explicitly opted in (currently always false).
+----------------------------------------------------------------------------------------------------
+local trove = {
+    mod = nil, status = 'idle', message = '', rows = {}, charid = 0,
+    accid = 0, capacity = 0, rev = 0, lock = '', source = nil, updated_at = nil,
+    busy = false, queued = false, gen = 0, pending_rescan = false, applied = 0,
+};
+do
+    local ok, m = pcall(dofile, base_path() .. 'trove.lua');
+    if ok and type(m) == 'table' then trove.mod = m; end
+end
+
+function trove.export_ok(item)
+    return not (item and item.trove) or s.trove_equip == true;
+end
+
+function trove.charid_now()
+    local ok, id = pcall(function() return AshitaCore:GetMemoryManager():GetParty():GetMemberServerId(0); end);
+    id = ok and tonumber(id) or 0;
+    if id == nil or id <= 0 then return 0; end
+    return math.floor(id);
+end
+
+function trove.cache_path() return base_path() .. 'trove_cache.txt'; end
+
+function trove.hex_extra(h)
+    if type(h) ~= 'string' or h == '' or h == '-' then return string.rep('\0', 24); end
+    local b = {};
+    for i = 1, #h - 1, 2 do
+        local n = tonumber(h:sub(i, i + 1), 16);
+        b[#b + 1] = string.char(n or 0);
+    end
+    local text = table.concat(b);
+    if #text < 24 then text = text .. string.rep('\0', 24 - #text); end
+    if #text > 24 then text = text:sub(1, 24); end
+    return text;
+end
+
+function trove.load_cache(charid)
+    local f = io.open(trove.cache_path(), 'r');
+    if not f then return false; end
+    local text = f:read('*a');
+    f:close();
+    local meta, rows = {}, {};
+    for line in tostring(text or ''):gmatch('[^\r\n]+') do
+        local k, v = line:match('^([%w_]+)=(.*)$');
+        if k == 'row' then
+            local a, q, hx = v:match('^(%d+),(%d+),([%w%-]+)$');
+            if a then rows[#rows + 1] = { itemid = tonumber(a), quantity = tonumber(q) or 1, extra_hex = hx }; end
+        elseif k then
+            meta[k] = v;
+        end
+    end
+    if tonumber(meta.charid) ~= charid then return false; end
+    trove.rows = rows;
+    trove.accid = tonumber(meta.accid) or 0;
+    trove.capacity = tonumber(meta.capacity) or 0;
+    trove.rev = tonumber(meta.rev) or 0;
+    trove.lock = meta.lock or '';
+    trove.updated_at = tonumber(meta.at);
+    trove.source = 'cache';
+    trove.status = 'ready';
+    return true;
+end
+
+function trove.save_cache()
+    local lines = {
+        '# YGO trove cache v1',
+        'charid=' .. tostring(trove.charid),
+        'accid=' .. tostring(trove.accid),
+        'capacity=' .. tostring(trove.capacity),
+        'rev=' .. tostring(trove.rev),
+        'lock=' .. tostring(trove.lock or ''),
+        'at=' .. tostring(trove.updated_at or 0),
+    };
+    for _, r in ipairs(trove.rows) do
+        lines[#lines + 1] = string.format('row=%d,%d,%s', r.itemid, r.quantity or 1, r.extra_hex or '-');
+    end
+    local f = io.open(trove.cache_path(), 'wb');
+    if not f then return false; end
+    f:write(table.concat(lines, '\n') .. '\n');
+    f:close();
+    return true;
+end
+
+function trove.status_text()
+    local m = trove.mod;
+    if not m then return 'XITrove: reader unavailable (trove.lua is missing).'; end
+    if not m.available() then return 'XITrove: unavailable (local XIForever database not found on this PC).'; end
+    if trove.charid == 0 then return 'XITrove: waiting for the character to log in.'; end
+    if trove.busy then
+        local extra = (trove.source == 'cache' and #trove.rows > 0)
+            and string.format(' (showing %d cached stacks from %s)', #trove.rows, os.date('%H:%M:%S', trove.updated_at or 0))
+            or '';
+        return 'XITrove: refreshing from the local database...' .. extra;
+    end
+    if trove.status == 'waiting' then return 'XITrove: waiting for the character to log in.'; end
+    if trove.status == 'error' then
+        local extra = (trove.source == 'cache' and trove.updated_at)
+            and string.format(' (showing %d cached stacks from %s)', #trove.rows, os.date('%H:%M:%S', trove.updated_at))
+            or '';
+        return 'XITrove: ' .. (trove.message ~= '' and trove.message or 'query failed') .. extra;
+    end
+    if trove.status == 'ready' then
+        local txt = string.format('XITrove: %d stack%s', #trove.rows, #trove.rows == 1 and '' or 's');
+        if trove.accid and trove.accid > 0 then txt = txt .. ', account ' .. trove.accid; end
+        if trove.accid and trove.accid > 0 and trove.rev then txt = txt .. ', rev ' .. trove.rev; end
+        if trove.updated_at then
+            txt = txt .. ', ' .. (trove.source == 'cache' and 'cached ' or 'read ') .. os.date('%H:%M:%S', trove.updated_at);
+        end
+        if trove.lock and trove.lock ~= '' then txt = txt .. ', locked: ' .. trove.lock; end
+        if trove.message and trove.message ~= '' then txt = txt .. ' (' .. trove.message .. ')'; end
+        return txt .. '.';
+    end
+    return 'XITrove: idle.';
+end
+
+function trove.sql(charid)
+    return "SELECT IFNULL(wa.accid,0), IFNULL(wa.capacity,0), IFNULL(wa.rev,0), IFNULL(wa.lock_state,''),"
+        .. " IFNULL(wi.itemid,0), IFNULL(wi.quantity,0), IFNULL(HEX(wi.extra),'-')"
+        .. " FROM chars c LEFT JOIN warehouse_account wa ON wa.accid = c.accid"
+        .. " LEFT JOIN warehouse_item wi ON wi.accid = wa.accid AND wi.owner = IF(EXISTS(SELECT 1 FROM char_vars hv"
+        .. " WHERE hv.charid = c.charid AND hv.varname = '[HC]Mode' AND hv.value IN (1,2,3,4,6)),"
+        .. " CONCAT(c.charid, ':', CAST(UNIX_TIMESTAMP(c.timecreated) AS UNSIGNED)), '')"
+        .. " WHERE c.charid = " .. tostring(charid) .. " ORDER BY wi.id";
+end
+
+function trove.on_rows(rows, mygen, manual)
+    if mygen ~= trove.gen then return; end
+    trove.busy = false;
+    if rows == nil then
+        trove.status = 'error';
+        trove.message = 'query failed or timed out';
+        if manual then msg('XITrove: refresh failed (' .. trove.message .. ').'); end
+    elseif #rows == 0 then
+        trove.status = 'error';
+        trove.message = 'character not found in the local database';
+        if manual then msg('XITrove: ' .. trove.message .. '.'); end
+    else
+        local first = rows[1] or {};
+        local accid = tonumber(first[1]) or 0;
+        local capacity = tonumber(first[2]) or 0;
+        local rev = tonumber(first[3]) or 0;
+        local lock = tostring(first[4] or '');
+        if lock == 'NULL' then lock = ''; end
+        local items = {};
+        for i = 1, #rows do
+            local r = rows[i];
+            local itemid = tonumber(r[5]) or 0;
+            local qty = tonumber(r[6]) or 0;
+            local hx = r[7] or '-';
+            if itemid > 0 then
+                items[#items + 1] = { itemid = itemid, quantity = qty, extra_hex = hx };
+            end
+        end
+        trove.accid, trove.capacity, trove.rev, trove.lock = accid, capacity, rev, lock;
+        trove.rows = items;
+        trove.updated_at = os.time();
+        trove.source = 'database';
+        trove.status = 'ready';
+        trove.message = '';
+        if accid == 0 then trove.message = 'no XITrove account for this character yet';
+        elseif lock ~= '' then trove.message = 'Trove locked: ' .. lock; end
+        trove.save_cache();
+        if #owned > 0 then trove.pending_rescan = true; end
+        if manual then
+            local m = string.format('XITrove: %d stack%s read (account %d, rev %d).', #trove.rows,
+                #trove.rows == 1 and '' or 's', trove.accid, trove.rev);
+            if lock ~= '' then m = m .. ' Trove is locked: ' .. lock .. '.'; end
+            if #owned > 0 then m = m .. ' Gear rescanned.' else m = m .. ' Open /ygo to scan your gear with it.'; end
+            msg(m);
+        end
+    end
+    ui.dirty = true;
+    if trove.queued then
+        trove.queued = false;
+        local id = trove.charid;
+        if id and id > 0 then trove.busy = false; trove.start_query(id, false); end
+    end
+end
+
+function trove.start_query(charid, manual)
+    local m = trove.mod;
+    if not m then
+        trove.status, trove.message = 'error', 'reader unavailable (trove.lua missing)';
+        if manual then msg('XITrove: ' .. trove.message .. '.'); end
+        return false;
+    end
+    if not m.available() then
+        trove.status, trove.message = 'error', 'local XIForever database not found on this PC';
+        if manual then msg('XITrove: ' .. trove.message .. '.'); end
+        return false;
+    end
+    if trove.busy then
+        trove.queued = true;
+        if manual then msg('XITrove: a refresh is already running; it will run again when that finishes.'); end
+        return false;
+    end
+    trove.busy = true;
+    trove.status = 'loading';
+    if manual then msg('XITrove: reading the local warehouse (read-only)...'); end
+    trove.gen = trove.gen + 1;
+    local mygen = trove.gen;
+    local ok, why = m.query(trove.sql(charid), function(rows) trove.on_rows(rows, mygen, manual); end);
+    if not ok then
+        trove.busy = false;
+        trove.status, trove.message = 'error', tostring(why or 'could not start query');
+        if manual then msg('XITrove: ' .. trove.message .. '.'); end
+        return false;
+    end
+    return true;
+end
+
+function trove.switch_character(id)
+    trove.gen = trove.gen + 1;
+    trove.charid = id;
+    trove.busy, trove.queued, trove.pending_rescan = false, false, false;
+    trove.rows, trove.accid, trove.capacity, trove.rev, trove.lock = {}, 0, 0, 0, '';
+    trove.source, trove.updated_at = nil, nil;
+    trove.status, trove.message = 'waiting', '';
+    if trove.load_cache(id) then
+        if #owned > 0 then trove.pending_rescan = true; end
+    end
+    if trove.mod and trove.mod.available() then
+        trove.start_query(id, false);
+    else
+        trove.status = 'error';
+        trove.message = 'local XIForever database not found on this PC';
+    end
+end
+
+function trove.refresh(manual)
+    local id = trove.charid_now();
+    if id <= 0 then
+        if manual then msg('XITrove: not logged in yet (no character id).'); end
+        trove.status = 'waiting';
+        return false;
+    end
+    if trove.charid ~= id then trove.switch_character(id); return true; end
+    if trove.busy then
+        trove.queued = true;
+        if manual then msg('XITrove: a refresh is already running; it will run again when that finishes.'); end
+        return false;
+    end
+    return trove.start_query(id, manual);
+end
+
+function trove.frame()
+    if trove.mod then
+        local ok, err = pcall(trove.mod.tick);
+        if not ok then
+            trove.status, trove.message, trove.busy = 'error', 'reader error: ' .. tostring(err), false;
+        end
+    end
+    local id = trove.charid_now();
+    if id > 0 and trove.charid ~= id then trove.switch_character(id); end
+end
+
+function trove.command(arg)
+    local a = (arg or ''):lower();
+    if a == 'refresh' or a == 'reload' or a == 'rescan' or a == 'update' then
+        if not trove.refresh(true) then
+            -- refresh() already explained why; print current status too
+            msg(trove.status_text());
+        end
+    elseif a == 'help' then
+        msg('Usage: /ygo trove [status | refresh] - read-only XITrove snapshot; refresh after Trove changes, then re-export.');
+    else
+        msg(trove.status_text());
+        msg('  /ygo trove refresh: re-read XITrove now (read-only; never withdraws items).');
+    end
+end
+
+function trove.append_owned()
+    if #trove.rows == 0 then trove.applied = 0; return; end
+    local ok, err = pcall(function()
+        local res = AshitaCore:GetResourceManager();
+        local n = 0;
+        for _, tr in ipairs(trove.rows) do
+            local r = res:GetItemById(tr.itemid);
+            if r ~= nil and r.Slots ~= nil and r.Slots ~= 0 then
+                local name = r.Name[1] or '';
+                local desc = r.Description and r.Description[1] or '';
+                if ui.stat_fix[name:lower()] or not is_craft_gear(name, desc) then
+                    local desc_cover = description_covers(desc);
+                    if desc_cover then ui.covers[cover_key(name)] = desc_cover; end
+                    local extra = trove.hex_extra(tr.extra_hex);
+                    local base, base_vc = compute_base(tr.itemid, name, desc, extra);
+                    local rd = byte_reader({ Extra = extra });
+                    local aug, unknown, augmented = decode_augments(rd);
+                    local stats = {};
+                    for k, v in pairs(base) do stats[k] = v; end
+                    if not base_vc then for k, v in pairs(aug) do stats[k] = (stats[k] or 0) + v; end end
+                    if augmented then ui.augmented = ui.augmented + 1; end
+                    table.insert(owned, {
+                        id = tr.itemid, name = name, where = 'Trove', desc = desc, rd = rd,
+                        slots = r.Slots, jobs = r.Jobs or 0, level = r.Level or 0,
+                        skill = r.Skill or 0, shield = r.ShieldSize or 0,
+                        base = base, aug = aug, unknown = unknown, augmented = augmented, stats = stats,
+                        trove = true, trove_qty = tr.quantity,
+                    });
+                    n = n + 1;
+                end
+            end
+        end
+        trove.applied = n;
+    end);
+    if not ok then msg('Trove scan error: ' .. tostring(err)); end
 end
 
 local function scan()
@@ -592,14 +981,16 @@ local function scan()
                     if r ~= nil and r.Slots ~= nil and r.Slots ~= 0 then
                         local name = r.Name[1] or '';
                         local desc = r.Description and r.Description[1] or '';
+                        local desc_cover = description_covers(desc);
+                        if desc_cover then ui.covers[cover_key(name)] = desc_cover; end
                       -- (gear with its own stat entry in data.lua is never craft gear: Chocobo Shirt mentions digging)
                       if ui.stat_fix[name:lower()] or not is_craft_gear(name, desc) then
-                        local base = compute_base(it.Id, name, desc);
+                        local base, base_vc = compute_base(it.Id, name, desc, it.Extra);
                         local rd = byte_reader(it);
                         local aug, unknown, augmented = decode_augments(rd);
                         local stats = {};
                         for k, v in pairs(base) do stats[k] = v; end
-                        for k, v in pairs(aug) do stats[k] = (stats[k] or 0) + v; end
+                        if not base_vc then for k, v in pairs(aug) do stats[k] = (stats[k] or 0) + v; end end
                         if augmented then ui.augmented = ui.augmented + 1; end
                         table.insert(owned, {
                             id = it.Id, name = name, where = cname, desc = desc, rd = rd,
@@ -620,6 +1011,7 @@ local function scan()
         end
     end);
     if not ok then msg('Scan error: ' .. tostring(err)); end
+    trove.append_owned();
     ui.last_scan = os.date('%H:%M:%S');
     ui.dirty = true;
     return #owned;
@@ -756,8 +1148,8 @@ function actions.owned_jugs(job_id)
     if s.jug_pick == false then return {}; end                      -- ("Pick my jug" off: your macros pick the jug)
     local list, seen, lvl = {}, {}, job_level(job_id);
     for _, it in ipairs(owned) do
-        if bit.band(it.slots, 0x0008) ~= 0 and it.jobs == bit.lshift(1, job_id) and not seen[it.name]
-            and (s.ignore_level or it.level <= lvl) then
+        if trove.export_ok(it) and bit.band(it.slots, 0x0008) ~= 0 and it.jobs == bit.lshift(1, job_id) and not seen[it.name]
+            and (s.ignore_level or it.level <= lvl) and not in_list(data.jug_exclude or {}, it.name) then
             seen[it.name] = true;
             table.insert(list, it);
         end
@@ -837,7 +1229,7 @@ function actions.best_pet_food(job_id)
     local lvl = job_level(job_id);
     for _, n in ipairs(data.pet_foods or {}) do
         for _, it in ipairs(owned) do
-            if name_key(it.name) == name_key(n) and (s.ignore_level or it.level <= lvl) then return it.name; end
+            if trove.export_ok(it) and name_key(it.name) == name_key(n) and (s.ignore_level or it.level <= lvl) then return it.name; end
         end
     end
     return nil;
@@ -1311,9 +1703,12 @@ end
 
 local function set_totals(assign, w)
     local totals = {};
-    for _, c in pairs(assign) do
-        for k, v in pairs(c.item.stats) do
-            if w[k] then totals[k] = (totals[k] or 0) + v; end
+    local covered = covered_slots(assign);
+    for slot, c in pairs(assign) do
+        if not covered[slot] then
+            for k, v in pairs(c.item.stats) do
+                if w[k] then totals[k] = (totals[k] or 0) + v; end
+            end
         end
     end
     actions.add_set_bonuses(assign, w, totals);
@@ -1346,12 +1741,15 @@ end
 
 local function sub_ok(main, sub, dw)
     if sub == nil then return true; end
-    local mi = main and main.item;
-    if mi and mi.skill == SKILL_H2H then return false; end
-    if mi and TWO_HANDED[mi.skill] then return sub.item.skill == 0 and sub.item.shield == 0; end   -- grip
-    if sub.item.shield > 0 then return true; end                                                    -- shield
-    if sub.item.skill > 0 and not TWO_HANDED[sub.item.skill] then return dw; end                   -- off-hand weapon
-    return false;                                                                                   -- grip without 2H
+    local mi, si = main and main.item, sub.item or {};
+    local mskill = tonumber(mi and mi.skill) or 0;
+    local sskill = tonumber(si and si.skill) or 0;
+    local sshield = tonumber(si and si.shield) or 0;
+    if mi and mskill == SKILL_H2H then return false; end
+    if mi and TWO_HANDED[mskill] then return sskill == 0 and sshield == 0; end                 -- grip
+    if sshield > 0 then return true; end                                                        -- shield
+    if sskill > 0 and not TWO_HANDED[sskill] then return dw; end                                -- off-hand weapon
+    return false;                                                                               -- grip without 2H
 end
 
 -- bis_only = true: a fixed set (Chakra, Focus, 2-hour...) only uses its listed slots, as in the Best in Slot view.
@@ -1455,7 +1853,7 @@ local function preferred_for(job_id, desc)
 end
 
 -- pins: slot -> {name, where} (force a piece), false (force empty), nil (optimizer decides)
-function actions.opt0(job_id, desc, pins, pool)
+function actions.opt0(job_id, desc, pins, pool, skip_trove)
     local w, caps = weights_for(job_id, desc), desc.caps or {};
     local pure = pool ~= nil;                -- BiS mode: whole game, base stats, no picks/preferred/fixed
     local lvl, dw = pure and (data.bis_level or 75) or job_level(job_id), dw_active(job_id);
@@ -1509,7 +1907,9 @@ function actions.opt0(job_id, desc, pins, pool)
         local all, list = {}, {};
         for idx, item in ipairs(pool) do
             -- Lockstyle: any piece you own that fits the slot, whatever its job or level
-            if bit.band(item.slots, def.mask) ~= 0 and (desc.lockstyle or can_wear(item, job_id, lvl, pure or actions.lvl_cap ~= nil)) then
+            if (not skip_trove or trove.export_ok(item))
+                    and bit.band(item.slots, def.mask) ~= 0
+                    and (desc.lockstyle or can_wear(item, job_id, lvl, pure or actions.lvl_cap ~= nil)) then
                 local c = { idx = idx, item = item, score = score_of(item.stats, w) };
                 if desc.crafting then c.score = (item.skill ~= 48) and actions.craft_score(desc.craft or actions.craft_now(), item.name, item.desc or '') or 0; end   -- (rods / bait: you pick them)
                 if lv_tie and c.score > 0 then c.score = c.score + (tonumber(item.level) or 0) * 0.004; end
@@ -1724,6 +2124,61 @@ function actions.opt0(job_id, desc, pins, pool)
         end
         if not improved then break; end
     end
+    -- Slot pairs that must be judged together, not independently:
+    --   main + sub: 1H + shield vs 2H + grip (and no grip on 1H/H2H)
+    --   body + head: a body that covers head (Black Tunic) vs body + best head
+    -- A greedy pass picks the best single item per slot and can miss the better legal pair.
+    local function improve_pair(k1, k2, allow_nil1, allow_nil2, valid_pair)
+        if locked[k1] and locked[k2] then return; end
+        local function options(k, allow_nil)
+            local out, seen = {}, {};
+            local cur = assign[k];
+            out[#out + 1] = cur or 0;
+            seen[cur and cur.idx or 0] = true;
+            if not locked[k] then
+                for _, c in ipairs(cands[k] or {}) do
+                    if not seen[c.idx] then seen[c.idx] = true; out[#out + 1] = c; end
+                end
+                if allow_nil and not seen[0] then out[#out + 1] = 0; end
+            end
+            return out;
+        end
+        local function free(c, skip1, skip2)
+            if c == 0 then return true; end
+            for k, other in pairs(assign) do
+                if k ~= skip1 and k ~= skip2 and other and other.idx == c.idx then return false; end
+            end
+            if pure then
+                for k, other in pairs(assign) do
+                    if k ~= skip1 and k ~= skip2 and other and name_key(other.item.name) == name_key(c.item.name) then return false; end
+                end
+            end
+            return true;
+        end
+        local o1, o2 = options(k1, allow_nil1), options(k2, allow_nil2);
+        local best1, best2, bestsc = assign[k1], assign[k2], set_score(assign, w, caps);
+        for _, c1 in ipairs(o1) do
+            local i1 = c1 ~= 0 and c1 or nil;
+            if free(c1, k1, k2) then
+                for _, c2 in ipairs(o2) do
+                    local i2 = c2 ~= 0 and c2 or nil;
+                    if free(c2, k1, k2)
+                            and not (i1 and i2 and (i1.idx == i2.idx or name_key(i1.item.name) == name_key(i2.item.name)))
+                            and (valid_pair == nil or valid_pair(i1, i2)) then
+                        assign[k1], assign[k2] = i1, i2;
+                        local sc = set_score(assign, w, caps);
+                        if sc > bestsc + 1e-6 then bestsc, best1, best2 = sc, i1, i2; end
+                    end
+                end
+            end
+        end
+        assign[k1], assign[k2] = best1, best2;
+        for k in pairs(used) do used[k] = nil; end
+        for _, c in pairs(assign) do if c then used[c.idx] = true; end end
+        if bestsc > best + 1e-6 then best = bestsc; end
+    end
+    improve_pair('main', 'sub', false, true, function(m, s) return sub_ok(m, s, dw); end);
+    improve_pair('body', 'head', true, true, nil);
     -- The sets you stand / fight in never leave an armor slot bare: a slot nothing scores in gets the piece with the
     -- most DEF you can wear (a suit like Kupo Suit takes the legs off while running; the Idle legs must come back on).
     -- A slot you set to "Leave empty" stays empty.
@@ -1792,10 +2247,10 @@ function actions.tod_same(desc, assign, built)                     -- (the night
     end
     return false;
 end
-local function optimize(job_id, desc, pins, pool)
-    if pool ~= nil or not (desc and desc.tod) then return actions.opt0(job_id, desc, pins, pool); end
+local function optimize(job_id, desc, pins, pool, skip_trove)
+    if pool ~= nil or not (desc and desc.tod) then return actions.opt0(job_id, desc, pins, pool, skip_trove); end
     local undo = actions.tod_apply(desc.tod);
-    local r = { pcall(actions.opt0, job_id, desc, pins, pool) };
+    local r = { pcall(actions.opt0, job_id, desc, pins, pool, skip_trove) };
     actions.tod_undo(undo);
     if not r[1] then error(r[2], 0); end
     return r[2], r[3], r[4], r[5], r[6];
@@ -1821,11 +2276,11 @@ end
 -- The top level (75) and an export's full set: worked out at 75 when level sync gear is on, so the file keeps working
 -- while you level up (your level now only picks which level version goes on)
 function actions.max_level() return tonumber(data and data.bis_level) or 75; end
-function actions.opt_full(job_id, desc, pins)
-    if s.level_sets == false or desc.lockstyle then return optimize(job_id, desc, pins); end
-    if job_level(job_id) >= actions.max_level() then return optimize(job_id, desc, pins); end
+function actions.opt_full(job_id, desc, pins, skip_trove)
+    if s.level_sets == false or desc.lockstyle then return optimize(job_id, desc, pins, nil, skip_trove); end
+    if job_level(job_id) >= actions.max_level() then return optimize(job_id, desc, pins, nil, skip_trove); end
     -- the weapons stay the ones for your level now (level versions never swap weapons); the armor is the level 75 set
-    local now = optimize(job_id, desc, pins);
+    local now = optimize(job_id, desc, pins, nil, skip_trove);
     local p2 = {};
     for k, v in pairs(pins or {}) do p2[k] = v; end
     for _, k in ipairs({ 'main', 'sub' }) do
@@ -1833,7 +2288,7 @@ function actions.opt_full(job_id, desc, pins)
         if c then p2[k] = { name = c.item.name, where = c.item.where }; elseif p2[k] == nil then p2[k] = false; end
     end
     actions.lvl_force = actions.max_level();
-    local ok, a, b, c, d, e = pcall(optimize, job_id, desc, p2);
+    local ok, a, b, c, d, e = pcall(optimize, job_id, desc, p2, nil, skip_trove);
     actions.lvl_force = nil;
     if not ok then error(a); end
     return a, b, c, d, e;
@@ -1898,7 +2353,7 @@ function actions.preview_level()
 end
 -- { need = n, list = { { need = n1, assign = slots that differ }, ... } } (need going down), or nil
 -- In game: below the set's need, the first entry whose need is at or below your level goes on (else the last one).
-function actions.level_variants(job_id, desc, pins, base)
+function actions.level_variants(job_id, desc, pins, base, skip_trove)
     if s.level_sets == false or desc.lockstyle or desc.id == 'Leveling' or desc.id == 'Lockstyle' or base == nil then return nil; end
     local p2 = {};
     for k, v in pairs(pins or {}) do p2[k] = v; end
@@ -1925,7 +2380,7 @@ function actions.level_variants(job_id, desc, pins, base)
             local pb = actions.level_pins(abbr, desc.id, b, p2);
             pb.main, pb.sub = false, false;
             actions.lvl_cap, actions.lvl_force = b, actions.max_level();
-            local ok, a = pcall(optimize, job_id, desc, pb);
+            local ok, a = pcall(optimize, job_id, desc, pb, nil, skip_trove);
             actions.lvl_cap, actions.lvl_force = nil, nil;
             if not ok or type(a) ~= 'table' then break; end
             curneed = math.max(actions.lv_need(a), pick_below(b) + 1);
@@ -2075,6 +2530,8 @@ local function bis_for(job_id, desc)
                 end
             end
         end
+        -- BiS/curated picks are built slot-by-slot; enforce the main/sub pairing last (no grip on 1H/H2H).
+        if assign.sub and not sub_ok(assign.main, assign.sub, dw_active(job_id)) then assign.sub = nil; end
         hit = { assign = assign, total = set_score(assign, w, caps), curated = curated ~= nil };
         if bis.done then bis.cache[key] = hit; end
     end
@@ -2324,7 +2781,9 @@ local function attr(name, value) return string.format('%s="%s"', name, xml_escap
 local function owned_obis()
     -- name exactly as the piece you own spells it (the server writes "Hachirin-no-obi"), so every export can equip it
     local have = {};
-    for _, item in ipairs(owned) do have[item.name:lower()] = { where = item.where, name = item.name }; end
+    for _, item in ipairs(owned) do
+        if trove.export_ok(item) then have[item.name:lower()] = { where = item.where, name = item.name }; end
+    end
     local result = {};
     for element, o in pairs(data.obis or {}) do
         local mine = have[o.obi:lower()];
@@ -2386,7 +2845,7 @@ function actions.song_instruments(job_id, built, have)
         local key, pat = f[1], f[2];
         local best, bv = nil, 0;
         for _, it in ipairs(owned) do
-            if usable(it) and bonus(it.stats, key) > 0 then
+            if trove.export_ok(it) and usable(it) and bonus(it.stats, key) > 0 then
                 local v = bonus(it.stats, key) + it.level * 0.0001;         -- ties: the higher level one
                 if v > bv then best, bv = it, v; end
             end
@@ -2450,9 +2909,9 @@ local function build_full_xml(job_id)
     local built, have = {}, {};
     for _, desc in ipairs(descs) do
         local pins = ui.pins[abbr .. '|' .. desc.id] or {};
-        local assign = actions.opt_full(job_id, desc, pins);
+        local assign = actions.opt_full(job_id, desc, pins, true);
         if next(assign) ~= nil and not actions.tod_same(desc, assign, built) then
-            table.insert(built, { desc = desc, assign = assign, lv = actions.level_variants(job_id, desc, ui.pins[abbr .. '|' .. desc.id] or {}, assign) });
+            table.insert(built, { desc = desc, assign = assign, lv = actions.level_variants(job_id, desc, ui.pins[abbr .. '|' .. desc.id] or {}, assign, true) });
             have[desc.name] = desc;
         end
     end
@@ -3125,9 +3584,9 @@ local function build_gearswap(job_id)
     local abbr = JOBS[job_id];
     local built, have = {}, {};
     for _, desc in ipairs(actions.export_sets(job_id)) do
-        local assign = actions.opt_full(job_id, desc, ui.pins[abbr .. '|' .. desc.id] or {});
+        local assign = actions.opt_full(job_id, desc, ui.pins[abbr .. '|' .. desc.id] or {}, true);
         if next(assign) ~= nil and not actions.tod_same(desc, assign, built) then
-            table.insert(built, { desc = desc, assign = assign, lv = actions.level_variants(job_id, desc, ui.pins[abbr .. '|' .. desc.id] or {}, assign) });
+            table.insert(built, { desc = desc, assign = assign, lv = actions.level_variants(job_id, desc, ui.pins[abbr .. '|' .. desc.id] or {}, assign, true) });
             have[desc.name] = true;
         end
     end
@@ -3793,9 +4252,9 @@ local function build_lac(job_id)
     local abbr = JOBS[job_id];
     local built, have = {}, {};
     for _, desc in ipairs(actions.export_sets(job_id)) do
-        local assign = actions.opt_full(job_id, desc, ui.pins[abbr .. '|' .. desc.id] or {});
+        local assign = actions.opt_full(job_id, desc, ui.pins[abbr .. '|' .. desc.id] or {}, true);
         if next(assign) ~= nil and not actions.tod_same(desc, assign, built) then
-            table.insert(built, { desc = desc, assign = assign, lv = actions.level_variants(job_id, desc, ui.pins[abbr .. '|' .. desc.id] or {}, assign) });
+            table.insert(built, { desc = desc, assign = assign, lv = actions.level_variants(job_id, desc, ui.pins[abbr .. '|' .. desc.id] or {}, assign, true) });
             have[desc.name] = true;
         end
     end
@@ -5931,7 +6390,7 @@ local function draw_sidebar()
         if actions.rescan_button(imgui.GetWindowWidth() - 28, actions.sc(30)) then
             msg(string.format('Scanned %d pieces (%d augmented).', scan(), ui.augmented));
         end
-        if imgui.IsItemHovered() then imgui.SetTooltip('Read your bags again (after you get or move gear)'); end
+        if imgui.IsItemHovered() then imgui.SetTooltip('Read your bags again (after you get or move gear).\nXITrove: /ygo trove refresh'); end
         caption('JOB');
         -- Job buttons, 4 per row: text in the GEAROPT colours; hover = name and level
         local jf = actions.push_kind('b');
@@ -8595,8 +9054,17 @@ function actions.ty_frame()
     imgui.PopStyleColor(nc);
 end
 ashita.events.register('load', 'ygo_load', function() load_data(); actions.load_font(); end);
-ashita.events.register('unload', 'ygo_unload', function() settings.save(); end);
+ashita.events.register('unload', 'ygo_unload', function()
+    settings.save();
+    if trove.mod then pcall(trove.mod.shutdown); end
+end);
 ashita.events.register('d3d_present', 'ygo_present', function()
+    pcall(trove.frame);                                              -- async XITrove query poll (never blocks)
+    if trove.pending_rescan and data ~= nil then
+        trove.pending_rescan = false;
+        scan();
+        ui.dirty = true;
+    end
     run_timers(); look.watch();
     if ui.late_cure_at then pcall(actions.late_cure_tick); end
     draw_ui();
@@ -8765,6 +9233,8 @@ ashita.events.register('command', 'ygo_command', function(e)
         if #owned == 0 then scan(); end
     elseif sub == 'scan' then
         msg(string.format('Scanned %d pieces (%d augmented).', scan(), ui.augmented));
+    elseif sub == 'trove' then                                      -- /ygo trove [status | refresh] (read-only XITrove)
+        trove.command(args[3]);
     elseif sub == 'export' or sub == 'xml' then
         if #owned == 0 then scan(); end
         ui.job, ui.dirty, ui.open[1] = main_job(), true, true;
@@ -8868,7 +9338,7 @@ ashita.events.register('command', 'ygo_command', function(e)
         ui.job = main_job();
         actions.bag_check(false);
     elseif sub == 'reload' then
-        base_cache = {};
+        base_cache, base_cache_vc = {}, {};
         bis_reset();
         if load_data() then scan(); msg('Data reloaded.'); end
     elseif sub == 'debug' and args[3] then
@@ -8902,7 +9372,7 @@ ashita.events.register('command', 'ygo_command', function(e)
         end
         if not found then msg('Item not found in your bags: ' .. name); end
     else
-        msg('Commands: /ygo or //ygo | /ygo lazy | /ygo xml | /ygo lac | /ygo gs | /ygo equip [SetName] | /ygo scan | /ygo export | /ygo reload | /ygo debug <item name>');
+        msg('Commands: /ygo or //ygo | /ygo lazy | /ygo xml | /ygo lac | /ygo gs | /ygo equip [SetName] | /ygo scan | /ygo trove [refresh] | /ygo export | /ygo reload | /ygo debug <item name>');
     end
     settings.save();
 end);

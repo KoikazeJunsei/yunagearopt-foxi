@@ -4,7 +4,7 @@
 -- keeps a copy of the old ones (to go back), swaps them in and reloads YunaGearOpt. Nothing is sent but the request
 -- itself: no name, no character, no settings. Never touches a file that isn't part of a release (settings, exports).
 local U = {
-    REPO = 'YunasXI/yunagearopt',
+    REPO = 'KoikazeJunsei/yunagearopt-foxi',
     state = 'idle',                                                  -- idle / checking / offer / listing / downloading / applying / done / failed / manual
     offer = nil,                                                     -- { tag = '1.2.3', notes = { 'line', ... } }
     done = 0, total = 0,

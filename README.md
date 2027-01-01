@@ -5,6 +5,7 @@
 > - **Client:** **VanaCore** (as a VanaCore addon at `VanaCore\addons\vanacore\yunagearopt\`) **or** plain **Ashita v4** (`Ashita\addons\yunagearopt\`) — the same zip works on both. Not a Windower addon (it exports GearSwap files for Windower).
 > - **Server:** any server; this fork is adapted for **XI: Forever Offline (FOXI)** with Altonis. Its Best-in-Slot lists and some item stats come from CatsEyeXI (level 75); on other level-75 servers it still builds every set from the gear you own.
 > - **Install:** `/addon load yunagearopt` (boot script: VanaCore `scripts\boot.txt`, Ashita `scripts\default.txt`).
+
 > **FOXI fork:** This branch adapts YunaGearOpt for **XI: Forever Offline (FOXI)** with Altonis on VanaCore.
 > Fork: https://github.com/KoikazeJunsei/yunagearopt-foxi
 > Based on YunaGearOpt by Yunas - https://github.com/YunasXI/yunagearopt
